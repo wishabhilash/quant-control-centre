@@ -134,6 +134,34 @@ class Settings(BaseSettings):
     # deploy service; override with CLIENT_PACKAGE_DIR. None/absent ⇒ skipped.
     client_package_dir: Optional[Path] = Field(default=None, alias="CLIENT_PACKAGE_DIR")
 
+    # Strategy runtime isolation: "process" (per-strategy venv on the host,
+    # today's model) or "container" (per-deploy image, run via docker/podman).
+    # Dual-mode by design: the runner falls back to process mode when the
+    # image or the container runtime is unavailable.
+    runtime_isolation: str = Field(default="process", alias="RUNTIME_ISOLATION")
+    # Container binary override; auto-detected (podman → docker) when unset.
+    container_runtime: Optional[str] = Field(default=None, alias="CONTAINER_RUNTIME")
+    container_memory: str = Field(default="512m", alias="CONTAINER_MEMORY")
+    container_cpus: str = Field(default="1", alias="CONTAINER_CPUS")
+    container_pids_limit: int = Field(default=256, alias="CONTAINER_PIDS_LIMIT")
+    container_base_image: str = Field(default="quant-base", alias="CONTAINER_BASE_IMAGE")
+    # When Redis runs as a container (local dev), put the strategy container
+    # on the SAME network and address Redis by its container name — the
+    # gateway URLs in the runtime config are rewritten with this alias.
+    # Unset → the default bridge + the runtime's magic host name
+    # (host.docker.internal / host.containers.internal), which is the EC2
+    # shape (Redis is a host service there, not a container).
+    container_network: Optional[str] = Field(default=None, alias="CONTAINER_NETWORK")
+    container_host_alias: Optional[str] = Field(default=None, alias="CONTAINER_HOST_ALIAS")
+
+    @field_validator("runtime_isolation")
+    @classmethod
+    def _validate_runtime_isolation(cls, v: str) -> str:
+        v = (v or "process").lower()
+        if v not in {"process", "container"}:
+            raise ValueError("RUNTIME_ISOLATION must be 'process' or 'container'")
+        return v
+
     @field_validator("environment")
     @classmethod
     def _validate_environment(cls, v: str) -> str:

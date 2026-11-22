@@ -194,6 +194,10 @@ def run_now(strategy_id: str, body: dict | None = None,
 
     # The same environment the scheduled jobs inherit from the backend process
     # (the in-process scheduler runs inside the service's own environment).
+    # The pyenv shims are PREPENDED (the runner may resolve interpreters via
+    # them) — PATH is NOT replaced: scrubbing it would hide the container
+    # runtime binary from the runner's detection (docker/podman), silently
+    # downgrading container-isolated runs to process mode.
     env = dict(os.environ)
     env.update({
         "ENVIRONMENT": settings.environment,
@@ -202,7 +206,7 @@ def run_now(strategy_id: str, body: dict | None = None,
         "PLATFORM_ROOT": str(settings.platform_root),
         "STRATEGIES_DIR": str(settings.strategies_dir_path()),
         "PYENV_ROOT": str(settings.pyenv_root),
-        "PATH": f"{settings.pyenv_root}/shims:/usr/local/bin:/usr/bin:/bin",
+        "PATH": f"{settings.pyenv_root}/shims:{os.environ.get('PATH', '')}",
     })
     try:
         proc = subprocess.run(

@@ -155,8 +155,11 @@ def main() -> int:
     from app.services.tick_bus import TickBus  # noqa: E402
     tick_service = TickService(settings, BrokerStore(), broker_service,
                                bus=TickBus(settings))
+    # The container service builds/runs per-strategy images when
+    # RUNTIME_ISOLATION=container (the runner stays the orchestrator).
+    from app.services.container_service import ContainerService  # noqa: E402
     proc = ProcessService(settings, strategy_service, broker_service,
-                          tick_service)
+                          tick_service, ContainerService(settings))
     # (6) acquire lock + (7) launch + (10) timeout handled by start().
     try:
         info = proc.start(doc.strategy_id, schedule_id=args.schedule_id if schedule else "manual",

@@ -71,12 +71,19 @@ def _pip_failure_summary(output: str, limit: int = 12) -> str:
 
 
 class DeployService:
-    def __init__(self, settings: Settings | None = None, strategy_service=None):
+    def __init__(self, settings: Settings | None = None, strategy_service=None,
+                 process_service=None):
         self.settings = settings or get_settings()
         self.strategy_service = strategy_service or StrategyService()
         self.code_service = CodeService(self.strategy_service.store)
-        self.process_service = ProcessService(self.settings, self.strategy_service)
+        # Reuses the caller's process service when injected (deps wires the
+        # full one, container service included); a bare default otherwise.
+        self.process_service = process_service or ProcessService(
+            self.settings, self.strategy_service)
         self.scheduler_service = SchedulerService(self.settings, self.strategy_service)
+        # Image build/smoke for container isolation (shares the process
+        # service's instance when one is wired in by tests).
+        self.container_service = self.process_service.container_service
 
     def strategy_dir(self, strategy_id: str) -> Path:
         return self.process_service.strategy_dir(strategy_id)
@@ -159,6 +166,14 @@ class DeployService:
             # the client is in it). Fail-open: a missing package dir (older
             # deploy, or a dev tree without it) is a skip, not a failure.
             self._install_platform_client(target, strategy_id)
+
+            # Container isolation (dual-mode): when enabled, build the
+            # per-deploy image from the staged project and smoke-test it
+            # inside. A failed build is a logged skip — the RUNNER falls back
+            # to process mode when the image is missing, so deploys never
+            # break over the container toolchain.
+            self._build_and_smoke_container_image(
+                target, staging, files, doc, entrypoint, strategy_id)
 
             # (10,11) smoke test (import the entry point from the staged project).
             self._smoke_test(target, staging, doc, entrypoint, strategy_id)
@@ -420,6 +435,67 @@ class DeployService:
                           tag="DEPLOY")
         if strategy_id:
             self._log(strategy_id, "platform tick client installed")
+
+    def _build_and_smoke_container_image(self, target: Path, staging: Path,
+                                         files: dict[str, str], doc,
+                                         entrypoint: str,
+                                         strategy_id: Optional[str]) -> None:
+        """Build the per-deploy strategy image (RUNTIME_ISOLATION=container)
+        and smoke-test the entry-point import INSIDE it — the same guarantee
+        the venv smoke test gives process mode: an unimportable strategy
+        would fail on every scheduled tick.
+
+        Fail-open by design: no runtime, a failed build, or a missing base
+        image all log and skip — the runner falls back to process isolation
+        when the image is absent, so a container-toolchain problem never
+        blocks a deploy."""
+        if self.settings.runtime_isolation != "container":
+            return
+        svc = self.container_service
+        if svc is None or not svc.is_available():
+            if strategy_id:
+                self._log(strategy_id, "container isolation enabled but no "
+                          "container runtime on this host — skipping the "
+                          "image build (runs fall back to process mode)")
+            return
+        top = (entrypoint[:-3] if entrypoint.endswith(".py")
+               else entrypoint).split("/")[0]
+        if strategy_id:
+            self._log(strategy_id, "building the strategy image …")
+        client_dir = self._client_package_dir()
+        tag = svc.build_strategy_image(
+            staging, strategy_id, doc.deployment.source_hash or "",
+            has_requirements=bool(
+                next((m for m in DEPENDENCY_MANIFESTS if m in files), None)),
+            client_dir=client_dir if (client_dir and client_dir.exists())
+            else None)
+        if tag is None:
+            if strategy_id:
+                self._log(strategy_id,
+                          "strategy image build FAILED — runs will fall "
+                          "back to process isolation", tag="ERROR")
+            return
+        if strategy_id:
+            self._log(strategy_id, f"strategy image built: {tag}")
+        # The GC: exactly one image per strategy survives (the deployed one).
+        # Hash-tag addressing keeps the launch safe; this keeps the disk.
+        pruned = svc.prune_strategy_images(strategy_id, tag)
+        if pruned and strategy_id:
+            self._log(strategy_id, f"pruned old strategy images: {pruned}")
+        try:
+            proc = subprocess.run(svc.smoke_command(tag, top),
+                                  capture_output=True, text=True, timeout=60)
+        except Exception as exc:  # noqa: BLE001
+            raise DeployError(f"container smoke test could not run: {exc}") from exc
+        if proc.returncode != 0:
+            last = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+            if strategy_id:
+                self._log(strategy_id, f"container smoke import returned "
+                          f"{proc.returncode}", tag="ERROR")
+            log.warning("container smoke test failed for %s", top)
+            raise DeployError(
+                f"container smoke test failed: importing {top} raised an error "
+                f"({(last or [''])[-1] if last else ''})")
 
     def _smoke_test(self, target: Path, staging: Path, doc, entrypoint: str,
                     strategy_id: Optional[str] = None) -> None:

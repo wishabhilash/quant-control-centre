@@ -95,6 +95,25 @@ run install -d -m 755 "$APP_DIR" "$APP_DIR/platform" "$BACKEND_DIR" "$FRONTEND_D
 # would walk thousands of files for nothing.
 run chown -R "$SERVICE_USER:$SERVICE_GROUP" "$RUNTIME_DIR" || log "WARNING: could not chown $RUNTIME_DIR"
 
+# Container isolation (RUNTIME_ISOLATION=container): podman on EC2, rootless
+# under the service account. Idempotent: skip when the binary already exists;
+# the rootless mappings (/etc/subuid, /etc/subgid) are what let the `quant`
+# user pull and run images without ever becoming root.
+if command -v podman >/dev/null 2>&1; then
+  log "podman already present: $(podman --version 2>/dev/null || echo '?')"
+else
+  log "installing podman (container isolation runtime)"
+  run dnf install -y podman || log "WARNING: podman install failed — " \
+    "container isolation will fall back to process mode"
+fi
+if ! grep -q "^${SERVICE_USER}:" /etc/subuid 2>/dev/null; then
+  log "ensuring rootless container mappings for $SERVICE_USER"
+  echo "${SERVICE_USER}:100000:65536" >> /etc/subuid || log "WARNING: could not write /etc/subuid"
+fi
+if ! grep -q "^${SERVICE_USER}:" /etc/subgid 2>/dev/null; then
+  echo "${SERVICE_USER}:100000:65536" >> /etc/subgid || log "WARNING: could not write /etc/subgid"
+fi
+
 log "ensuring the Python interpreters"
 # The interpreters are checked independently of the platform venv: a venv that
 # already exists (built from the system python) must NOT hide the fact that

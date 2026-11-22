@@ -7,6 +7,7 @@ from app.core.config import Settings, get_settings
 from app.services.broker_scheduler import BrokerScheduler
 from app.services.broker_service import BrokerService
 from app.services.code_service import CodeService
+from app.services.container_service import ContainerService
 from app.services.deploy_service import DeployService
 from app.services.log_service import LogService
 from app.services.process_service import ProcessService
@@ -88,7 +89,8 @@ def get_code_service() -> CodeService:
 
 @lru_cache
 def get_deploy_service() -> DeployService:
-    return DeployService(get_settings(), get_strategy_service())
+    return DeployService(get_settings(), get_strategy_service(),
+                         process_service=get_process_service())
 
 
 @lru_cache
@@ -99,7 +101,13 @@ def get_scheduler_service() -> SchedulerService:
 @lru_cache
 def get_process_service() -> ProcessService:
     return ProcessService(get_settings(), get_strategy_service(),
-                          get_broker_service(), get_tick_service())
+                          get_broker_service(), get_tick_service(),
+                          get_container_service())
+
+
+@lru_cache
+def get_container_service() -> ContainerService:
+    return ContainerService()
 
 
 @lru_cache

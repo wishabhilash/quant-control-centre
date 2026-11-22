@@ -1,0 +1,12 @@
+# The platform's base image for strategy containers (built once per
+# interpreter version by ContainerService.ensure_base_image).
+#
+# Deliberately minimal: the interpreter and nothing else. Strategy
+# dependencies are installed in the per-strategy image (layer-cached on
+# requirements.txt), never here — a base rebuild must never re-resolve a
+# strategy's dependencies.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1

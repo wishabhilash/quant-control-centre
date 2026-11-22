@@ -67,6 +67,8 @@ platform/
       brokers/           broker adapters: base · dhan · fyers (+ registry)
       storage/           s3 (Boto3 wrapper) · strategy_store (JSON doc store)
     scripts/runner.py    generic scheduled/manual entry point (spec §10, §11)
+    deploy/container/    Basefile: the strategy-container base image (built
+                         once per Python version by ContainerService)
     tests/               offline pytest suite (in-memory / fake S3)
     requirements.txt  pytest.ini
   client/               quant-client: the strategy-side tick-feed lib (a wheel
@@ -560,6 +562,21 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   Production uses the EC2 IAM role — **never hard-code AWS credentials.**
 - **Kill switch** (`process_service.set_kill_switch`): blocks new order
   submissions via a local guard flag; it never auto-cancels broker orders.
+- **Strategy container isolation (dual-mode, `RUNTIME_ISOLATION=process|container`)**:
+  when `container`, each deploy builds a per-strategy OCI image (base image
+  `python:{ver}-slim` from `deploy/container/Basefile`, requirements layered
+  before the project, smoke-tested by importing the entry point INSIDE the
+  image) and the runner launches it via docker/podman (auto-detected; podman
+  rootless on EC2 with subuid/subgid entries ensured by the deploy). The
+  container gets ONLY: its own strategy directory (RW), the runtime config
+  (RO), a curated env (`QUANT_RUNTIME_CONFIG` — the backend's systemd secrets
+  no longer inherit into strategy processes), the default bridge network (no
+  host loopback), and cgroup limits (memory/cpus/pids). Every container
+  precondition missing (no runtime, no image) falls back to process mode —
+  a run is never blocked on the toolchain. Halts/timeouts stop containers
+  **by name** (`<runtime> stop -t <grace>`); the pid-based kill remains the
+  hard fallback. On EC2 the deploy installs podman and the rootless
+  mappings (`/etc/subuid`, `/etc/subgid`); locally docker works unchanged.
 
 ---
 
@@ -582,9 +599,12 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   a temp dir, `py_compile` every `.py`, create/refresh the venv, install
   dependencies, **smoke-test import the entry point — a failure (or timeout)
   fails the deploy** (an unimportable strategy would fail on every scheduled
-  tick),
-  then sync into the live dir, reconcile schedules, and mark `deployed` with the
+  tick), then sync into the live dir, reconcile schedules, and mark `deployed` with the
   source hash. **Staging guarantees the live project is untouched on failure.**
+  When `RUNTIME_ISOLATION=container`, the deploy additionally builds the
+  per-deploy strategy image from the staged project and smoke-tests the entry
+  point inside it (fail-open: a failed build logs and the runs fall back to
+  process isolation).
   The sync is origin-aware: files recorded in the previous deploy's manifest
   (`.venv/share/deploy_manifest.json`) that the current project dropped are
   deleted (stale project files); files the strategy wrote at run time are
@@ -811,6 +831,8 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
 | `SECRETS_PREFIX` | `quant-control-centre/brokers` | SSM **Parameter Store** path prefix holding broker credentials (Dhan/Fyers TOTP keys / PINs / client ids) as `SecureString` — free; the IAM role needs put/get/delete on it |
 | `BROKER_TOKEN_HOUR` / `BROKER_CONNECT_ATTEMPTS` / `BROKER_SCHEDULER_ENABLED` | `8` / `3` / `true` | Dhan & Fyers token refresh at 08:00 IST; TOTP retries per attempt; the in-process APScheduler |
 | `REDIS_URL` | `redis://localhost:6379/0` | localhost pub/sub the tick feeds publish to (transient bus — no persistence, no history; nothing else in the platform uses Redis) |
+| `RUNTIME_ISOLATION` / `CONTAINER_RUNTIME` | `process` / unset | `container` = strategies run in per-deploy OCI images (podman auto-installed rootless on EC2; docker locally). Every precondition missing falls back to `process` — never blocks a run |
+| `CONTAINER_MEMORY` / `CONTAINER_CPUS` / `CONTAINER_PIDS_LIMIT` | `512m` / `1` / `256` | per-strategy container cgroup limits |
 | `TICK_MAX_SYMBOLS` | `200` | per-account subscription cap across a feed's symbols |
 | `HTTPS_REQUIRED` | `true` | requires uvicorn `--proxy-headers` behind nginx |
 | `SCHEDULER_DRY_RUN` | `false` | start the in-process strategy scheduler (APScheduler) and register the jobs |

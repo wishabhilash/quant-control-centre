@@ -67,7 +67,7 @@ def file_lock(lock_path: Path, blocking: bool = True):
 
 class ProcessService:
     def __init__(self, settings: Settings | None = None, strategy_service=None,
-                 broker_service=None, tick_service=None):
+                 broker_service=None, tick_service=None, container_service=None):
         self.settings = settings or get_settings()
         self.strategy_service = strategy_service or StrategyService()
         # Optional broker-token provider: when the strategy's owner has a
@@ -77,6 +77,9 @@ class ProcessService:
         # Optional tick-gateway provider: the owner's enabled market-data
         # feeds are injected as the runtime config's ``data`` section.
         self.tick_service = tick_service
+        # Optional container provider (RUNTIME_ISOLATION=container): builds
+        # and stops per-strategy images. None → process isolation only.
+        self.container_service = container_service
         self.state_dir = settings.state_dir_path()
         self.locks_dir = settings.locks_dir_path()
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -206,11 +209,36 @@ class ProcessService:
                 raise ProcessServiceError("duplicate execution prevented: lock held")
             return self._launch(doc, schedule_id, command)
 
+    def _write_container_runtime_config(self, strategy_id: str,
+                                        host_alias: str) -> Path:
+        """A container-variant of the runtime config: inside the container,
+        ``localhost`` is the CONTAINER — the tick gateway (and any host
+        service) lives on the HOST, addressed by the runtime's magic name
+        (docker → host.docker.internal, podman → host.containers.internal).
+        Only gateway URLs are rewritten — a blind text replace could corrupt
+        a token that happens to contain the substring. The ORIGINAL file is
+        untouched (process-mode runs keep using it)."""
+        src = self.runtime_config_path(strategy_id)
+        dst = src.parent / "runtime_config.container.json"
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            gateway = ((data.get("data") or {}).get("gateway")) or {}
+            for info in gateway.values():
+                if isinstance(info, dict) and info.get("url"):
+                    info["url"] = (str(info["url"])
+                                   .replace("localhost", host_alias)
+                                   .replace("127.0.0.1", host_alias))
+            dst.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 — run proceeds; ticks degrade
+            self._log(strategy_id, f"could not rewrite the container runtime "
+                          f"config ({type(exc).__name__}) — copying as-is; "
+                          "in-container tick data may be unavailable",
+                      tag="ERROR")
+            dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        return dst
+
     def _launch(self, doc, schedule_id: Optional[str], command: Optional[str] = None) -> ProcessInfo:
         sid = doc.strategy_id
-        python = self.venv_python(sid)
-        if not python.exists():
-            raise ProcessServiceError(f"venv interpreter missing for {sid} (did you deploy?)")
         # Write runtime config (separate from the user's Monaco project).
         self._write_runtime_config(doc)
         log_file = self.log_path(sid)
@@ -221,7 +249,51 @@ class ProcessService:
         entrypoint = DEFAULT_ENTRYPOINT
         args = shlex.split(command) if command else []
         timeout_seconds = self.settings.default_run_timeout_seconds
-        cmd = [str(python), str(self.strategy_dir(sid) / entrypoint), *args]
+
+        # Container isolation (dual-mode): when enabled AND the per-deploy
+        # image exists, launch inside a container instead of the host venv
+        # process. The runner stays the trusted orchestrator either way, and
+        # EVERY container path falls back to process mode when its
+        # precondition is missing (no service wired, no runtime, no image) —
+        # a run is never blocked on the toolchain.
+        container_name: Optional[str] = None
+        use_container = False
+        if self.settings.runtime_isolation == "container":
+            if self.container_service is None:
+                self._log(sid, "container isolation enabled but no container "
+                          "service wired — falling back to process mode")
+            elif self.container_service.is_available():
+                source_hash = (doc.deployment.source_hash or "none")
+                image = self.container_service.strategy_image(sid, source_hash)
+                if self.container_service.image_exists(image):
+                    container_name = f"quant-str-{sid}-{int(time.time())}"
+                    rc_for_container = self._write_container_runtime_config(
+                        sid, self.container_service.host_alias())
+                    cmd = self.container_service.run_command(
+                        image=image,
+                        workspace=self.strategy_dir(sid),
+                        runtime_config_host_path=rc_for_container,
+                        runtime_config_container_path=str(
+                            self.runtime_config_path(sid)).replace(
+                                str(self.strategy_dir(sid)), "/workspace"),
+                        container_name=container_name,
+                        args=args)
+                    use_container = True
+                    self._log(sid, f"launching in container {image}")
+                else:
+                    # Graceful fallback: no image (built before the feature, or
+                    # a build failure) → process mode. Never block a run on it.
+                    self._log(sid, "no container image for this deploy — "
+                                   "falling back to process isolation")
+            else:
+                self._log(sid, "no container runtime on this host — falling "
+                               "back to process isolation")
+        if not use_container:
+            python = self.venv_python(sid)
+            if not python.exists():
+                raise ProcessServiceError(f"venv interpreter missing for {sid} (did you deploy?)")
+            cmd = [str(python), str(self.strategy_dir(sid) / entrypoint), *args]
+
         log_handle = open(log_file, "a", encoding="utf-8")
         log_handle.write(f"\n=== run {schedule_id or 'manual'} @ {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
         proc = subprocess.Popen(
@@ -241,6 +313,10 @@ class ProcessService:
             "args": args,
             "timeout_seconds": timeout_seconds,
         }
+        if container_name is not None:
+            # The timeout kill path needs the NAME, not the pid: a container's
+            # graceful stop is `<runtime> stop -t <grace> <name>`.
+            st["container"] = {"name": container_name}
         self._write_state(sid, st)
         self._log(sid, f"started pid={proc.pid} entrypoint={entrypoint} args={args}")
         # Enforce timeout in the background.
@@ -276,7 +352,9 @@ class ProcessService:
             if st.get("state") == "running":
                 self._heal_stale_run(strategy_id, st)
             return {"stopped": False, "reason": "not running"}
-        result = self._terminate(pid, graceful=graceful)
+        result = self._terminate(
+            pid, graceful=graceful,
+            container_name=(st.get("container") or {}).get("name"))
         self._mark_finished(strategy_id, exit_code=st.get("exit_code", 0), state="stopped")
         return {"stopped": True, **result}
 
@@ -285,8 +363,26 @@ class ProcessService:
         time.sleep(0.5)
         return self.start(strategy_id, schedule_id=schedule_id)
 
-    def _terminate(self, pid: int, graceful: bool, log_tag: str = "") -> dict:
+    def _terminate(self, pid: int, graceful: bool, log_tag: str = "",
+                   container_name: Optional[str] = None) -> dict:
         grace = self.settings.process_grace_period_seconds
+        if container_name:
+            # Container mode: the graceful path is `<runtime> stop -t <grace>`
+            # (SIGTERM into the container, then SIGKILL by the runtime); the
+            # pid-based killpg below remains the hard fallback (it kills the
+            # container's launcher, and `--rm` reaps the container).
+            if self.container_service is not None:
+                try:
+                    subprocess.run(
+                        self.container_service.stop_command(container_name, grace),
+                        capture_output=True, timeout=grace + 30)
+                except Exception as exc:  # noqa: BLE001 — fall through to killpg
+                    log.warning("container stop failed for %s: %s",
+                                container_name, exc)
+                if not _pid_alive(pid):
+                    return {"signal": "SIGTERM", "grace_period": grace}
+            if graceful:
+                return {"signal": "none", "reason": "container stop timed out"}
         try:
             os.killpg(os.getpgid(pid), signal.SIGTERM)
         except OSError:
