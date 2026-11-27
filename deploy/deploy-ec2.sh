@@ -344,6 +344,10 @@ sed -e "s#${UNIT_ROOT_DEFAULT}#${APP_DIR}#g" -e "s#^EnvironmentFile=.*#Environme
 # The service home holds rootless podman's graph — it must be in the unit's
 # ReadWritePaths (ProtectSystem=strict makes everything else read-only).
 sed -i "s#^ReadWritePaths=.*#& ${SERVICE_HOME}#" "$RENDERED"
+# XDG_RUNTIME_DIR (rootless podman's RunRoot base) must point at the service
+# user's own runtime dir — /run/user/<uid>, created by loginctl enable-linger.
+SERVICE_UID="$(id -u "$SERVICE_USER")"
+sed -i "s#^Environment=XDG_RUNTIME_DIR=.*#Environment=XDG_RUNTIME_DIR=/run/user/${SERVICE_UID}#" "$RENDERED"
 if [ "$DRY_RUN" = "1" ]; then
   log "[dry-run] would write the systemd unit to $UNIT_PATH"
 elif cmp -s "$RENDERED" "$UNIT_PATH"; then

@@ -72,6 +72,11 @@ Environment=LOG_LEVEL=INFO
 # shell's PATH. The deploy script rewrites the install-root part of this line.
 Environment=PATH=/opt/pyenv/shims:/opt/quant-control-centre/platform/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYENV_ROOT=/opt/pyenv
+# Rootless podman's RunRoot must NOT live under /tmp (PrivateTmp makes the
+# service's /tmp unusable for it — "RunRoot ... not writable"). With linger
+# enabled, /run/user/<uid> exists and belongs to the service user; the deploy
+# script rewrites the uid to the service user's actual uid.
+Environment=XDG_RUNTIME_DIR=/run/user/999
 # Python version used for the per-strategy venvs. Broker SDKs (fyers-apiv3,
 # dhanhq) pin dependencies whose wheels only exist for the older versions —
 # on 3.14 pip would build aiohttp from source (slow, often failing).
