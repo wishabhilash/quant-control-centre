@@ -129,7 +129,13 @@ class ContainerService:
         try:
             subprocess.run([binary, "build", "-t", tag,
                             "-f", str(basefile), str(basefile.parent)],
-                           check=True, capture_output=True, timeout=1800)
+                           check=True, capture_output=True, text=True,
+                           timeout=1800)
+        except subprocess.CalledProcessError as exc:
+            output = ((exc.stdout or "") + "\n" + (exc.stderr or "")).strip()
+            log.error("base image build failed (rc=%s): %s",
+                      exc.returncode, output[-800:])
+            return None
         except Exception as exc:  # noqa: BLE001
             log.error("base image build failed: %s", exc)
             return None
