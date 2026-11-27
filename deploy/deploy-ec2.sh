@@ -341,6 +341,9 @@ run rsync -a --delete "$STAGE/frontend/" "$FRONTEND_DIR/dist/"
 RENDERED="$(mktemp)"
 sed -e "s#${UNIT_ROOT_DEFAULT}#${APP_DIR}#g" -e "s#^EnvironmentFile=.*#EnvironmentFile=-${ENV_FILE}#" \
   "$UNIT_TEMPLATE" > "$RENDERED"
+# The service home holds rootless podman's graph — it must be in the unit's
+# ReadWritePaths (ProtectSystem=strict makes everything else read-only).
+sed -i "s#^ReadWritePaths=.*#& ${SERVICE_HOME}#" "$RENDERED"
 if [ "$DRY_RUN" = "1" ]; then
   log "[dry-run] would write the systemd unit to $UNIT_PATH"
 elif cmp -s "$RENDERED" "$UNIT_PATH"; then

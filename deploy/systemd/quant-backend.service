@@ -77,10 +77,15 @@ Environment=PYENV_ROOT=/opt/pyenv
 # on 3.14 pip would build aiohttp from source (slow, often failing).
 Environment=DEFAULT_PYTHON_VERSION=3.12
 
-# Hardening (optional but sensible for a trading platform).
-NoNewPrivileges=true
+# Hardening (trading platform), with one deliberate exception:
+# NoNewPrivileges is NOT set — rootless podman (strategy image builds and
+# runs) needs the setuid newuidmap/newgidmap helpers to write the container's
+# uid_map; NNP strips setuid and every podman invocation fails with exit 125.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/quant-control-centre /opt/quant-control-centre/runtime
+# The service home (/var/lib/quant) holds rootless podman's graph
+# ($HOME/.local/share/containers) — deploy-ec2.sh rewrites this line to the
+# configured SERVICE_HOME.
+ReadWritePaths=/var/lib/quant-control-centre /opt/quant-control-centre/runtime /var/lib/quant
 PrivateTmp=true
 
 [Install]
