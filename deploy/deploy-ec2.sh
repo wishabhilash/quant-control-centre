@@ -80,11 +80,22 @@ run() {
 [ -f "$FRONTEND_TGZ" ] || die "missing $FRONTEND_TGZ"
 
 # --- 1. bootstrap the host (idempotent) ------------------------------------
+# The service user gets its OWN home (/var/lib/quant), not $APP_DIR: rootless
+# podman stores its graph under $HOME/.local/share/containers, and a root-
+# owned home breaks it with "mkdir .local: permission denied" (exit 125).
+SERVICE_HOME="${SERVICE_HOME:-/var/lib/quant}"
 log "ensuring the service user '$SERVICE_USER'"
 if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
-  run useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+  run useradd --system --home-dir "$SERVICE_HOME" --create-home --shell /usr/sbin/nologin "$SERVICE_USER"
   log "created the service user"
 fi
+# Migrate older installs whose home still points at $APP_DIR.
+CURRENT_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
+if [ "$CURRENT_HOME" != "$SERVICE_HOME" ]; then
+  log "moving the service home $CURRENT_HOME -> $SERVICE_HOME"
+  run usermod --home "$SERVICE_HOME" "$SERVICE_USER"
+fi
+run install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$SERVICE_HOME"
 
 log "ensuring the directory layout under $APP_DIR"
 run install -d -m 755 "$APP_DIR" "$APP_DIR/platform" "$BACKEND_DIR" "$FRONTEND_DIR" \
