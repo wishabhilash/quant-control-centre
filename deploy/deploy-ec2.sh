@@ -335,11 +335,18 @@ run systemctl enable "$SERVICE_NAME"
 
 # The strategies volume is referenced by the unit — create it if missing and
 # hand it to the service user (the platform marks it platform-owned on first
-# use; it must start out empty or already marked).
+# use; it must start out empty or already marked). The chown also covers the
+# case where the directory ALREADY exists because userdata mounted a dedicated
+# data volume at this path (root-owned) — the service user needs it either way.
 STRATEGIES_DIR_EFFECTIVE="$(sed -n 's/^Environment=STRATEGIES_DIR=//p' "$RENDERED" | tail -1)"
-if [ -n "$STRATEGIES_DIR_EFFECTIVE" ] && [ ! -d "$STRATEGIES_DIR_EFFECTIVE" ]; then
-  log "creating the strategies directory $STRATEGIES_DIR_EFFECTIVE"
-  run install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$STRATEGIES_DIR_EFFECTIVE"
+if [ -n "$STRATEGIES_DIR_EFFECTIVE" ]; then
+  if [ ! -d "$STRATEGIES_DIR_EFFECTIVE" ]; then
+    log "creating the strategies directory $STRATEGIES_DIR_EFFECTIVE"
+    run install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$STRATEGIES_DIR_EFFECTIVE"
+  else
+    log "handing the strategies directory to $SERVICE_USER"
+    run chown "$SERVICE_USER:$SERVICE_GROUP" "$STRATEGIES_DIR_EFFECTIVE"
+  fi
 fi
 
 rm -f "$RENDERED"
