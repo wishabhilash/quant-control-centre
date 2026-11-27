@@ -343,7 +343,8 @@ class TickFeed:
         return removed
 
     # --- the stream ----------------------------------------------------------
-    def stream(self, max_age: float = 10.0) -> Iterator[dict]:
+    def stream(self, max_age: float = 10.0,
+               until: Optional[Callable[[], bool]] = None) -> Iterator[dict]:
         """Yield ticks for the account's feed, staleness-enforced.
 
         Blocks between ticks (a quiet market yields nothing until it trades).
@@ -352,9 +353,17 @@ class TickFeed:
         :class:`TickStaleError` instead of yielding — the "never trade on a
         dead feed" guarantee. Heartbeat and feed-state frames keep liveness
         alive (they do not yield: they are not trades).
-        """
+
+        ``until`` — an optional stop-predicate evaluated on EVERY poll cycle
+        (~1 s, including silent ones): when it returns True the iterator
+        ENDS. This is how time bounds must be enforced — a cutoff checked
+        only on tick arrival starves whenever the symbol stops ticking while
+        heartbeats continue (the monitor would block in next() forever, past
+        any deadline)."""
         last_wall: Optional[float] = None
         while True:
+            if until is not None and until():
+                return
             frame = self._next_frame(timeout=1.0)
             if frame is None:
                 # No frame this cycle: a sustained liveness gap is a dead feed.

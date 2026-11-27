@@ -339,7 +339,7 @@ class ProcessService:
             time.sleep(1)
         if _pid_alive(pid):
             self._log(sid, f"TIMEOUT after {timeout_seconds}s — terminating pid={pid}")
-            self._terminate(pid, graceful=False, log_tag=f"timeout pid={pid}")
+            self._terminate(pid, graceful=False)
             self._mark_finished(sid, exit_code=124, state="failed")
 
     def stop(self, strategy_id: str, graceful: bool = True) -> dict:
@@ -363,7 +363,7 @@ class ProcessService:
         time.sleep(0.5)
         return self.start(strategy_id, schedule_id=schedule_id)
 
-    def _terminate(self, pid: int, graceful: bool, log_tag: str = "",
+    def _terminate(self, pid: int, graceful: bool,
                    container_name: Optional[str] = None) -> dict:
         grace = self.settings.process_grace_period_seconds
         if container_name:

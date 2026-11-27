@@ -257,8 +257,8 @@ class ContainerService:
     def run_command(self, *, image: str, workspace: Path,
                     runtime_config_host_path: Path,
                     runtime_config_container_path: str,
-                    container_name: str, args: List[str],
-                    base_env: Optional[dict] = None) -> List[str]:
+                    container_name: str,
+                    args: List[str]) -> List[str]:
         """The command the runner launches INSTEAD of the venv python.
 
         Mounts: the strategy's own directory (RW — runtime files, the log

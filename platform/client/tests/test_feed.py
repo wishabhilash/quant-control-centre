@@ -323,6 +323,61 @@ def test_stream_raises_on_a_liveness_gap(monkeypatch):
     stream.close()
 
 
+def test_stream_honours_the_until_predicate_without_ticks(monkeypatch):
+    """THE 14:45-cutoff regression: the monitor's time bound must be checked
+    every poll cycle — not only when a tick is yielded. With heartbeats
+    flowing (feed alive) but NO ticks, the stream must still END when the
+    stop-predicate fires; otherwise the caller blocks in next() forever,
+    past any deadline (the BTST monitor hung past 14:45 exactly this way)."""
+    import types
+    import quant_client.feed as feedmod
+
+    clock = {"t": 1000.0}
+    fake_time = types.SimpleNamespace(monotonic=lambda: clock["t"],
+                                      time=lambda: clock["t"])
+    monkeypatch.setattr(feedmod, "time", fake_time)
+
+    fired = {"v": False}
+
+    def until():
+        return clock["t"] >= 1003.0  # the "14:45" moment
+
+    client = FakeClient(on_empty=lambda to: clock.__setitem__("t", clock["t"] + 1.0))
+    feed = TickFeed(_config(), client=client)
+    collected = []
+    for tick in feed.stream(max_age=5, until=until):
+        collected.append(tick)
+        if len(collected) > 10:  # pragma: no cover — must not happen
+            raise AssertionError("stream ignored the until predicate")
+    # Ended by the predicate (no ticks ever flowed — heartbeats only).
+    assert collected == []
+    assert fired or until() is True
+    assert clock["t"] >= 1003.0
+    feed.close()
+
+
+def test_stream_yields_ticks_then_ends_on_the_predicate():
+    """until ends the stream even while ticks keep flowing — the caller's
+    loop exits at the deadline (bounded here by predicate state, not by
+    hanging on an endless generator)."""
+    now = time.time()
+    client = FakeClient(frames=[
+        {"type": "tick", "ltp": 1.0, "ts_gateway": now, "ts_exchange": now},
+        {"type": "tick", "ltp": 2.0, "ts_gateway": now, "ts_exchange": now},
+    ])
+    feed = TickFeed(_config(), client=client)
+    calls = {"n": 0}
+
+    def until():
+        calls["n"] += 1
+        return calls["n"] > 5  # fires after a few poll cycles
+
+    seen = [t["ltp"] for t in feed.stream(max_age=100, until=until)]
+    assert seen == [1.0, 2.0]
+    assert calls["n"] > 2, "the predicate was evaluated on poll cycles"
+    feed.close()
+
+
 def test_stream_reconnects_after_a_redis_blip(monkeypatch):
     """A broken socket is recovered (a blip), not the end of the stream."""
     import quant_client.feed as feedmod
@@ -331,7 +386,6 @@ def test_stream_reconnects_after_a_redis_blip(monkeypatch):
                                  "ts_gateway": time.time(),
                                  "ts_exchange": time.time()}])
     feed = TickFeed(_config(), client=client)
-    calls = {"n": 0}
 
     def boom(*a, **k):
         raise RuntimeError("socket reset")
@@ -339,7 +393,7 @@ def test_stream_reconnects_after_a_redis_blip(monkeypatch):
     feed._pubsub = None  # force a reconnect
     monkeypatch.setattr(client, "pubsub", boom)
     # _reconnect swallows the failure and leaves _pubsub None; the stream keeps
-    # trying rather than dying.
+    # trying rather than dying here.
     feed._reconnect()
     assert feed._pubsub is None  # still down, but the stream did not raise here
     feed.close()

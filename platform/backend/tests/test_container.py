@@ -136,7 +136,6 @@ def test_build_bundles_the_tick_client_into_the_image(container_service,
     (client_dir / "pyproject.toml").write_text("[project]\nname='quant-client'\n")
 
     captured_containerfile: dict = {}
-    real_unlink = pathlib_Path_unlink = None  # noqa: F841
 
     import shutil as _sh
     real_rmtree = _sh.rmtree
