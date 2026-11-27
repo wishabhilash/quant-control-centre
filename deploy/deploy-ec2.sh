@@ -93,6 +93,9 @@ fi
 CURRENT_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
 if [ "$CURRENT_HOME" != "$SERVICE_HOME" ]; then
   log "moving the service home $CURRENT_HOME -> $SERVICE_HOME"
+  # usermod refuses while the user owns running processes — stop the service
+  # first (it is restarted and health-checked at the end of the deploy).
+  run systemctl stop "$SERVICE_NAME" || true
   run usermod --home "$SERVICE_HOME" "$SERVICE_USER"
 fi
 run install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$SERVICE_HOME"
