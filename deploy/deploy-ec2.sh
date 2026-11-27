@@ -128,6 +128,11 @@ fi
 if ! grep -q "^${SERVICE_USER}:" /etc/subgid 2>/dev/null; then
   echo "${SERVICE_USER}:100000:65536" >> /etc/subgid || log "WARNING: could not write /etc/subgid"
 fi
+# Linger gives the service user a systemd user session without a login —
+# without it podman falls back to the cgroupfs manager (no user session bus),
+# and the per-strategy cgroup limits (CONTAINER_MEMORY/CPUS/PIDS) are not
+# enforceable on rootless runs.
+run loginctl enable-linger "$SERVICE_USER" || log "WARNING: could not enable linger — container cgroup limits may be unenforced"
 
 log "ensuring the Python interpreters"
 # The interpreters are checked independently of the platform venv: a venv that
