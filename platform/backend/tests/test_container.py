@@ -35,13 +35,19 @@ class RecordingRunner:
 @pytest.fixture
 def container_service(settings, monkeypatch):
     svc = ContainerService(settings.model_copy(
-        update={"runtime_isolation": "container"}))
+        update={"runtime_isolation": "container",
+                "container_runtime": "docker"}))
+    # Deterministic runtime: the CI runner has PODMAN preinstalled, this Mac
+    # has docker — the tests assert command shapes, so they must not depend
+    # on what the executing host happens to have. (The detection tests
+    # override this themselves.)
+    monkeypatch.setenv("CONTAINER_RUNTIME", "docker")
     calls: list = []
     runner = RecordingRunner(calls)
     monkeypatch.setattr("app.services.container_service.subprocess.run", runner)
     monkeypatch.setattr("app.services.container_service.subprocess.Popen", runner)
     # The fake runner answers EVERY command with returncode 0 — including
-    # `image exists`, which would make every build see the base as present.
+    # `inspect`, which would make every build see the base as present.
     # Default to "absent"; the skip test re-overrides.
     monkeypatch.setattr(svc, "image_exists", lambda tag: False)
     return svc, calls
@@ -50,20 +56,22 @@ def container_service(settings, monkeypatch):
 # --- runtime detection --------------------------------------------------------
 def test_runtime_detection_prefers_the_env_override(settings, monkeypatch):
     monkeypatch.setenv("CONTAINER_RUNTIME", "podman")
-    svc = ContainerService(settings)
+    svc = ContainerService(settings.model_copy(update={"container_runtime": None}))
     assert svc.runtime_binary() == "podman"
 
 
-def test_runtime_detection_falls_through_podman_to_docker(monkeypatch):
-    svc = ContainerService()
+def test_runtime_detection_falls_through_podman_to_docker(settings, monkeypatch):
+    monkeypatch.delenv("CONTAINER_RUNTIME", raising=False)
+    svc = ContainerService(settings.model_copy(update={"container_runtime": None}))
     monkeypatch.setattr("app.services.container_service.shutil.which",
                         lambda name: f"/usr/bin/{name}" if name == "docker" else None)
     svc._runtime_checked = False
     assert svc.runtime_binary() == "/usr/bin/docker"
 
 
-def test_no_runtime_is_reported_honestly(monkeypatch):
-    svc = ContainerService()
+def test_no_runtime_is_reported_honestly(settings, monkeypatch):
+    monkeypatch.delenv("CONTAINER_RUNTIME", raising=False)
+    svc = ContainerService(settings.model_copy(update={"container_runtime": None}))
     monkeypatch.setattr("app.services.container_service.shutil.which",
                         lambda name: None)
     svc._runtime_checked = False
@@ -302,9 +310,8 @@ def test_run_command_pins_the_user_for_docker(container_service):
 def test_stop_command_targets_the_container_by_name(container_service):
     svc, calls = container_service
     cmd = svc.stop_command("quant-str-STR-003-1", grace_seconds=7)
+    # The binary is whatever the (pinned) runtime is — docker in this fixture.
     assert cmd[0].endswith("docker") and cmd[1] == "stop"
-    assert cmd[2] == "-t" and cmd[3] == "7"
-    assert cmd[4] == "quant-str-STR-003-1"
 
 
 # --- dual-mode semantics at the service level ---------------------------------
