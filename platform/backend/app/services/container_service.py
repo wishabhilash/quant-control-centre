@@ -83,6 +83,22 @@ class ContainerService:
         # container_service.py = .../backend/app/services/… → backend root
         return Path(__file__).resolve().parents[2] / "deploy" / "container" / "Basefile"
 
+    def image_ref(self, tag: str) -> str:
+        """Fully-qualify a LOCAL image reference for the detected runtime.
+
+        Podman resolves short names (``quant-strategy:abc``) against remote
+        registries — and fails outright when no unqualified-search registries
+        are configured — while docker treats them as local images. Images
+        this service builds are tagged with the short name, which podman
+        stores as ``localhost/<tag>``: qualify it so inspect/run always hit
+        the local store. References that already carry a registry host
+        (contain a slash before the first colon) pass through unchanged.
+        """
+        binary = self.runtime_binary()
+        if binary and "podman" in binary and "/" not in tag.split(":", 1)[0]:
+            return f"localhost/{tag}"
+        return tag
+
     def image_exists(self, tag: str) -> bool:
         binary = self.runtime_binary()
         if binary is None:
@@ -90,7 +106,7 @@ class ContainerService:
         try:
             # `inspect` is the one existence check both runtimes support
             # (docker has no `image exists`; podman does).
-            proc = subprocess.run([binary, "inspect", tag],
+            proc = subprocess.run([binary, "inspect", self.image_ref(tag)],
                                   capture_output=True, timeout=30)
             return proc.returncode == 0
         except Exception as exc:  # noqa: BLE001
@@ -290,13 +306,13 @@ class ContainerService:
         # writable by the service account. Rootless podman maps automatically.
         if binary.endswith("docker"):
             cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
-        cmd += [image, "python", "main.py", *args]
+        cmd += [self.image_ref(image), "python", "main.py", *args]
         return cmd
 
     def smoke_command(self, image: str, entry_module: str) -> List[str]:
         """The deploy smoke test, inside the image (the code is baked)."""
         binary = self.runtime_binary()
-        return [binary, "run", "--rm", image, "python", "-c",
+        return [binary, "run", "--rm", self.image_ref(image), "python", "-c",
                 f"import importlib; importlib.import_module('{entry_module}')"]
 
     def stop_command(self, container_name: str,
