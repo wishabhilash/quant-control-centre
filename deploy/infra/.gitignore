@@ -1,0 +1,6 @@
+# Local secrets — never commit these.
+terraform.tfvars
+backend.hcl
+*.tfstate
+*.tfstate.*
+.terraform/

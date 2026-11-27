@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+
+# Name of an existing EC2 key pair (used for SSH + the CI deploy)
+key_pair_name = "my-deploy-key"
+
+# Strategy-document bucket (S3_BUCKET in the prod env matrix, AGENTS.md §11)
+s3_bucket = "quant-platform-prod"
+
+# Restrict SSH to your own IP — do not ship the default 0.0.0.0/0
+allowed_ssh_cidrs = ["203.0.113.10/32"]
+
+# Reuse the running instance's Elastic IP — keeps the nip.io hostname and the
+# EC2_HOST GitHub secret stable across migration. Leave unset to allocate a new EIP.
+existing_eip_ip = "3.111.97.21"

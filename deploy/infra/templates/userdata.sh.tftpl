@@ -1,0 +1,160 @@
+#!/bin/bash
+# cloud-init userdata — host-level provisioning that the CI deploy does NOT do
+# (AGENTS.md §12: the first CI deploy installs the platform code, the platform
+# venv, /etc/quant/backend.env and quant-backend.service by itself).
+#
+# What lives HERE: podman + the Redis tick bus and the Caddy TLS proxy, both
+# as rootful podman containers managed by Quadlet systemd units — no host
+# binaries to install or upgrade. Plus the dedicated strategies volume mount.
+# Host: Ubuntu 24.04 ARM (t4g).
+set -euxo pipefail
+
+STRATEGIES_DIR="${strategies_dir}"
+DASHBOARD_DOMAIN="${dashboard_domain}"
+BACKEND_PORT="${backend_port}"
+CADDY_IMAGE="${caddy_image}"
+REDIS_IMAGE="${redis_image}"
+
+log() { logger -t quant-userdata "$*"; }
+
+# ---------------------------------------------------------------------------
+# 1. Dedicated strategies volume (STRATEGIES_DIR — §11).
+#    Nitro instances enumerate EBS volumes as /dev/nvme*n1. The ROOT device is
+#    a PARTITION (/dev/nvme0n1p1) — the root DISK is its parent (/dev/nvme0n1),
+#    so match disks by stripping the partition suffix. The strategies volume
+#    attaches asynchronously and may lag cloud-init, so WAIT for it (bounded),
+#    format it once, then mount by UUID with nofail.
+# ---------------------------------------------------------------------------
+ROOT_DISK="$(findmnt -n -o SOURCE / | sed -E 's/p[0-9]+$//')"
+log "root disk: $ROOT_DISK"
+
+DATA_DEV=""
+for _ in $(seq 1 60); do            # up to ~2 minutes
+  for dev in /dev/nvme*n1; do
+    [ -b "$dev" ] || continue
+    [ "$dev" = "$ROOT_DISK" ] && continue
+    DATA_DEV="$dev"
+    break 2
+  done
+  sleep 2
+done
+
+if [ -n "$DATA_DEV" ]; then
+  if [ -z "$(lsblk -no FSTYPE "$DATA_DEV")" ]; then
+    log "formatting strategies volume $DATA_DEV"
+    mkfs -t xfs "$DATA_DEV"
+  fi
+  mkdir -p "$STRATEGIES_DIR"
+  mount "$DATA_DEV" "$STRATEGIES_DIR"
+  UUID="$(blkid -s UUID -o value "$DATA_DEV")"
+  if ! grep -q "UUID=$UUID" /etc/fstab; then
+    echo "UUID=$UUID $STRATEGIES_DIR xfs defaults,nofail 0 2" >> /etc/fstab
+  fi
+else
+  # Non-fatal: the platform reconstructs strategies from S3; do not lose
+  # redis+caddy provisioning over a missing volume.
+  log "WARNING: strategies volume not found after 2 min — continuing without it"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. Podman — from the Ubuntu repos (podman is NOT packaged for Amazon Linux
+#    2023, which is why the instance runs Ubuntu). Used by the infra containers
+#    below and by the platform's strategy isolation (RUNTIME_ISOLATION=
+#    container, spec §6 — deploy/deploy-ec2.sh detects it and wires the
+#    rootless mappings).
+# ---------------------------------------------------------------------------
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq podman xfsprogs
+
+install -d -m 755 /etc/containers/systemd /etc/quant/caddy
+install -d -m 700 /var/lib/quant-caddy/data /var/lib/quant-caddy/config
+
+# ---------------------------------------------------------------------------
+# 3. Redis tick bus (§11: transient pub/sub — loopback only, persistence off)
+#    as a rootful podman container. Network=host so it binds 127.0.0.1 on the
+#    HOST loopback — nothing off-box can reach it, nothing else is exposed.
+# ---------------------------------------------------------------------------
+cat > /etc/containers/systemd/quant-tick-bus.container <<EOF
+[Unit]
+Description=quant tick bus (Redis) - transient pub/sub, loopback only (sec 11)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=$REDIS_IMAGE
+ContainerName=quant-tick-bus
+Network=host
+Exec=--bind 127.0.0.1 --port 6379 --save "" --appendonly no
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ---------------------------------------------------------------------------
+# 4. Caddy — TLS-terminating reverse proxy in front of uvicorn, as a podman
+#    container. Network=host so it can bind 80/443 directly AND reach the
+#    backend on the host's 127.0.0.1:$BACKEND_PORT. Cert state persists in
+#    /var/lib/quant-caddy so restarts never re-issue certificates.
+#    The hostname is the Elastic IP's nip.io name, templated by Terraform —
+#    a rebuilt instance always advertises its own address.
+# ---------------------------------------------------------------------------
+cat > /etc/quant/caddy/Caddyfile <<EOF
+$DASHBOARD_DOMAIN {
+    reverse_proxy 127.0.0.1:$BACKEND_PORT
+}
+EOF
+
+cat > /etc/containers/systemd/quant-caddy.container <<EOF
+[Unit]
+Description=Caddy - TLS reverse proxy for the quant dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=$CADDY_IMAGE
+ContainerName=quant-caddy
+Network=host
+Volume=/etc/quant/caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+Volume=/var/lib/quant-caddy/data:/data:Z
+Volume=/var/lib/quant-caddy/config:/config:Z
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl restart quant-tick-bus.service quant-caddy.service
+
+# Boot convergence: podman's quadlet generator runs during daemon-reload, and
+# enabling GENERATED units is flaky on Ubuntu 24.04's podman 4.9 (the services
+# were left inactive at first boot). This oneshot is a REAL unit — enabling it
+# always works — and it re-runs daemon-reload + restart at every boot, so the
+# containers converge no matter what the generator/enable dance did.
+cat > /etc/systemd/system/quant-infra-ensure.service <<'EOF'
+[Unit]
+Description=Ensure quant infra containers are running
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl daemon-reload
+ExecStart=/usr/bin/systemctl restart quant-tick-bus.service quant-caddy.service
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable quant-infra-ensure.service
+
+log "host provisioning complete — run the CI deploy (workflow_dispatch) to install the platform"

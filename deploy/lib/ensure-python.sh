@@ -21,16 +21,24 @@ PYENV_INSTALLER_URL="${PYENV_INSTALLER_URL:-https://pyenv.run}"
 
 # Build toolchain for compiling CPython and for wheels without a prebuilt
 # binary (TA-Lib, pandas sdists, …) + the prerequisites of the pyenv installer
-# itself (git, curl, tar, unzip).
-PY_BUILD_PACKAGES=(gcc gcc-c++ make openssl-devel bzip2-devel libffi-devel
-                   zlib-devel readline-devel sqlite-devel xz-devel ncurses-devel
-                   gdbm-devel tk-devel
-                   git curl tar unzip findutils patch which)
-
-# Names that differ between distributions (AL2023 has libuuid-devel, older
-# RHEL/Fedora has uuidlib-devel). They are optional — a missing one must not
-# abort the provisioning.
-PY_BUILD_OPTIONAL_PACKAGES=(libuuid-devel uuidlib-devel)
+# itself (git, curl, tar, unzip). Package names are distribution-specific:
+# Ubuntu/Debian (apt) vs Amazon Linux/RHEL (dnf/yum) — resolved below.
+if command -v apt-get >/dev/null 2>&1; then
+  PY_BUILD_PACKAGES=(build-essential pkg-config libssl-dev libbz2-dev libffi-dev
+                     zlib1g-dev libreadline-dev libsqlite3-dev xz-utils
+                     libncurses-dev libgdbm-dev libgdbm-compat-dev tk-dev
+                     git curl tar unzip findutils patch which)
+  PY_BUILD_OPTIONAL_PACKAGES=()
+else
+  PY_BUILD_PACKAGES=(gcc gcc-c++ make openssl-devel bzip2-devel libffi-devel
+                     zlib-devel readline-devel sqlite-devel xz-devel ncurses-devel
+                     gdbm-devel tk-devel
+                     git curl tar unzip findutils patch which)
+  # Names that differ between distributions (AL2023 has libuuid-devel, older
+  # RHEL/Fedora has uuidlib-devel). They are optional — a missing one must not
+  # abort the provisioning.
+  PY_BUILD_OPTIONAL_PACKAGES=(libuuid-devel uuidlib-devel)
+fi
 
 # --- helpers ----------------------------------------------------------------
 # pyenv lists EXACT versions ("3.12.16"), never the minor ("3.12") — so the
@@ -54,6 +62,7 @@ latest_python_for_minor() {
 _pkg_manager() {
   if command -v dnf >/dev/null 2>&1; then echo dnf
   elif command -v yum >/dev/null 2>&1; then echo yum
+  elif command -v apt-get >/dev/null 2>&1; then echo apt-get
   else echo ""
   fi
 }
@@ -62,7 +71,7 @@ ensure_build_toolchain() {
   local pkg
   pkg="$(_pkg_manager)"
   if [ -z "$pkg" ]; then
-    echo "[python] ERROR: neither dnf nor yum found (Amazon Linux expected)" >&2
+    echo "[python] ERROR: no supported package manager (dnf/yum/apt-get) found" >&2
     return 1
   fi
   if command -v gcc >/dev/null 2>&1 && [ -e /usr/include/openssl/ssl.h ]; then

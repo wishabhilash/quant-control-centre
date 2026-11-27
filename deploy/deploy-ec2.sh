@@ -103,7 +103,8 @@ if command -v podman >/dev/null 2>&1; then
   log "podman already present: $(podman --version 2>/dev/null || echo '?')"
 else
   log "installing podman (container isolation runtime)"
-  run dnf install -y podman || log "WARNING: podman install failed — " \
+  run dnf install -y podman || run apt-get install -y podman || \
+    log "WARNING: podman install failed — " \
     "container isolation will fall back to process mode"
 fi
 if ! grep -q "^${SERVICE_USER}:" /etc/subuid 2>/dev/null; then

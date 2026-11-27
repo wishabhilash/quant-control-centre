@@ -1,0 +1,12 @@
+# Copy to backend.hcl (git-ignored) and fill in the name created by the
+# one-time bootstrap in README.md, then:
+#   terraform init -backend-config=backend.hcl
+#
+# Locking is S3-native (use_lockfile): Terraform writes a .tflock object with
+# a conditional PUT — no DynamoDB table involved.
+
+bucket       = "quant-control-centre-tfstate"
+key          = "quant-control-centre/terraform.tfstate"
+region       = "ap-south-1"
+use_lockfile = true
+encrypt      = true
