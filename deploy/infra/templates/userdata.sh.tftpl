@@ -3,10 +3,16 @@
 # (AGENTS.md §12: the first CI deploy installs the platform code, the platform
 # venv, /etc/quant/backend.env and quant-backend.service by itself).
 #
-# What lives HERE: podman + the Redis tick bus and the Caddy TLS proxy, both
-# as rootful podman containers managed by Quadlet systemd units — no host
-# binaries to install or upgrade. Plus the dedicated strategies volume mount.
-# Host: Ubuntu 24.04 ARM (t4g).
+# What lives HERE: docker + the Redis tick bus and the Caddy TLS proxy as
+# containers under systemd units — no host binaries to upgrade. Plus the
+# dedicated strategies volume mount (§11).
+#
+# NOTE: the runtime is DOCKER, not podman: podman is not packaged for Amazon
+# Linux 2023, and on Ubuntu 24.04 rootless podman cannot run from a systemd
+# system service (it depends on user-session machinery a User= unit doesn't
+# have — every invocation died with a silent exit 125). The platform's
+# strategy isolation (spec §6) auto-detects docker and pins container
+# processes to the service uid via --user.
 set -euxo pipefail
 
 STRATEGIES_DIR="${strategies_dir}"
@@ -57,47 +63,44 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Podman — from the Ubuntu repos (podman is NOT packaged for Amazon Linux
-#    2023, which is why the instance runs Ubuntu). Used by the infra containers
-#    below and by the platform's strategy isolation (RUNTIME_ISOLATION=
-#    container, spec §6 — deploy/deploy-ec2.sh detects it and wires the
-#    rootless mappings).
+# 2. Docker — container runtime from the Ubuntu repos. The backend service
+#    user is added to the `docker` group by deploy-ec2.sh; the platform's
+#    container isolation (RUNTIME_ISOLATION=container, spec §6) auto-detects
+#    it and pins strategy processes with --user.
 # ---------------------------------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq podman xfsprogs
+apt-get install -y -qq docker.io xfsprogs
+systemctl enable --now docker
 
-install -d -m 755 /etc/containers/systemd /etc/quant/caddy
+install -d -m 755 /etc/quant/caddy
 install -d -m 700 /var/lib/quant-caddy/data /var/lib/quant-caddy/config
 
 # ---------------------------------------------------------------------------
 # 3. Redis tick bus (§11: transient pub/sub — loopback only, persistence off)
-#    as a rootful podman container. Network=host so it binds 127.0.0.1 on the
-#    HOST loopback — nothing off-box can reach it, nothing else is exposed.
+#    as a container. --network host so it binds 127.0.0.1 on the HOST
+#    loopback — nothing off-box can reach it, nothing else is exposed.
 # ---------------------------------------------------------------------------
-cat > /etc/containers/systemd/quant-tick-bus.container <<EOF
+cat > /etc/systemd/system/quant-tick-bus.service <<EOF
 [Unit]
 Description=quant tick bus (Redis) - transient pub/sub, loopback only (sec 11)
-After=network-online.target
-Wants=network-online.target
-
-[Container]
-Image=$REDIS_IMAGE
-ContainerName=quant-tick-bus
-Network=host
-Exec=--bind 127.0.0.1 --port 6379 --save "" --appendonly no
+After=docker.service
+Requires=docker.service
 
 [Service]
 Restart=on-failure
 RestartSec=5s
+ExecStartPre=-/usr/bin/docker rm -f quant-tick-bus
+ExecStart=/usr/bin/docker run --rm --name quant-tick-bus --network host $REDIS_IMAGE --bind 127.0.0.1 --port 6379 --save "" --appendonly no
+ExecStop=/usr/bin/docker stop quant-tick-bus
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 # ---------------------------------------------------------------------------
-# 4. Caddy — TLS-terminating reverse proxy in front of uvicorn, as a podman
-#    container. Network=host so it can bind 80/443 directly AND reach the
+# 4. Caddy — TLS-terminating reverse proxy in front of uvicorn, as a
+#    container. --network host so it can bind 80/443 directly AND reach the
 #    backend on the host's 127.0.0.1:$BACKEND_PORT. Cert state persists in
 #    /var/lib/quant-caddy so restarts never re-issue certificates.
 #    The hostname is the Elastic IP's nip.io name, templated by Terraform —
@@ -109,52 +112,28 @@ $DASHBOARD_DOMAIN {
 }
 EOF
 
-cat > /etc/containers/systemd/quant-caddy.container <<EOF
+cat > /etc/systemd/system/quant-caddy.service <<EOF
 [Unit]
 Description=Caddy - TLS reverse proxy for the quant dashboard
-After=network-online.target
-Wants=network-online.target
-
-[Container]
-Image=$CADDY_IMAGE
-ContainerName=quant-caddy
-Network=host
-Volume=/etc/quant/caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z
-Volume=/var/lib/quant-caddy/data:/data:Z
-Volume=/var/lib/quant-caddy/config:/config:Z
+After=docker.service
+Requires=docker.service
 
 [Service]
 Restart=on-failure
 RestartSec=5s
+ExecStartPre=-/usr/bin/docker rm -f quant-caddy
+ExecStart=/usr/bin/docker run --rm --name quant-caddy --network host \
+  --volume /etc/quant/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  --volume /var/lib/quant-caddy/data:/data \
+  --volume /var/lib/quant-caddy/config:/config \
+  $CADDY_IMAGE
+ExecStop=/usr/bin/docker stop quant-caddy
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl restart quant-tick-bus.service quant-caddy.service
-
-# Boot convergence: podman's quadlet generator runs during daemon-reload, and
-# enabling GENERATED units is flaky on Ubuntu 24.04's podman 4.9 (the services
-# were left inactive at first boot). This oneshot is a REAL unit — enabling it
-# always works — and it re-runs daemon-reload + restart at every boot, so the
-# containers converge no matter what the generator/enable dance did.
-cat > /etc/systemd/system/quant-infra-ensure.service <<'EOF'
-[Unit]
-Description=Ensure quant infra containers are running
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/systemctl daemon-reload
-ExecStart=/usr/bin/systemctl restart quant-tick-bus.service quant-caddy.service
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl daemon-reload
-systemctl enable quant-infra-ensure.service
+systemctl enable --now quant-tick-bus.service quant-caddy.service
 
 log "host provisioning complete — run the CI deploy (workflow_dispatch) to install the platform"

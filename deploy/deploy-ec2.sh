@@ -109,44 +109,20 @@ run install -d -m 755 "$APP_DIR" "$APP_DIR/platform" "$BACKEND_DIR" "$FRONTEND_D
 # would walk thousands of files for nothing.
 run chown -R "$SERVICE_USER:$SERVICE_GROUP" "$RUNTIME_DIR" || log "WARNING: could not chown $RUNTIME_DIR"
 
-# Container isolation (RUNTIME_ISOLATION=container): podman on EC2, rootless
-# under the service account. Idempotent: skip when the binary already exists;
-# the rootless mappings (/etc/subuid, /etc/subgid) are what let the `quant`
-# user pull and run images without ever becoming root.
-if command -v podman >/dev/null 2>&1; then
-  log "podman already present: $(podman --version 2>/dev/null || echo '?')"
-else
-  log "installing podman (container isolation runtime)"
-  run dnf install -y podman || run apt-get install -y podman || \
-    log "WARNING: podman install failed — " \
+# Container isolation runtime: DOCKER (rootful daemon). The strategy-isolation
+# layer auto-detects docker and pins container processes to the service uid
+# with --user (spec §6). Rootless podman was tried and is not viable from a
+# systemd system service on Ubuntu 24.04 (user-session machinery a User= unit
+# doesn't have — every invocation died with a silent exit 125).
+if ! command -v docker >/dev/null 2>&1; then
+  log "installing docker (container isolation runtime)"
+  run dnf install -y docker || run apt-get install -y docker.io || \
+    log "WARNING: docker install failed — " \
     "container isolation will fall back to process mode"
 fi
-if ! grep -q "^${SERVICE_USER}:" /etc/subuid 2>/dev/null; then
-  log "ensuring rootless container mappings for $SERVICE_USER"
-  echo "${SERVICE_USER}:100000:65536" >> /etc/subuid || log "WARNING: could not write /etc/subuid"
-fi
-if ! grep -q "^${SERVICE_USER}:" /etc/subgid 2>/dev/null; then
-  echo "${SERVICE_USER}:100000:65536" >> /etc/subgid || log "WARNING: could not write /etc/subgid"
-fi
-# Linger gives the service user a systemd user session without a login —
-# without it podman falls back to the cgroupfs manager (no user session bus),
-# and the per-strategy cgroup limits (CONTAINER_MEMORY/CPUS/PIDS) are not
-# enforceable on rootless runs.
-run loginctl enable-linger "$SERVICE_USER" || log "WARNING: could not enable linger — container cgroup limits may be unenforced"
-# Pin rootless podman's RunRoot to the user's runtime dir. The default
-# (/tmp/containers-user-<uid>) is unusable inside the backend's unit
-# (PrivateTmp) and env plumbing (XDG_RUNTIME_DIR) is fragile across
-# subprocess paths — an explicit storage.conf is authoritative.
-if [ "$DRY_RUN" != "1" ]; then
-  SERVICE_UID="$(id -u "$SERVICE_USER")"
-  STORAGE_CONF="$SERVICE_HOME/.config/containers/storage.conf"
-  run install -d -m 700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$(dirname "$STORAGE_CONF")"
-  if [ ! -f "$STORAGE_CONF" ]; then
-    printf '[storage]\nrunroot = "/run/user/%s/containers"\n' "$SERVICE_UID" > "$STORAGE_CONF"
-    chown "$SERVICE_USER:$SERVICE_GROUP" "$STORAGE_CONF"
-    log "pinned rootless RunRoot to /run/user/$SERVICE_UID/containers"
-  fi
-fi
+run systemctl enable --now docker || log "WARNING: could not enable docker.service"
+run usermod -aG docker "$SERVICE_USER" || \
+  log "WARNING: could not add $SERVICE_USER to the docker group"
 
 log "ensuring the Python interpreters"
 # The interpreters are checked independently of the platform venv: a venv that
