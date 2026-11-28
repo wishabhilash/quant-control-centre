@@ -61,6 +61,11 @@ Environment=STRATEGIES_DIR=/var/lib/quant-control-centre/strategies
 # (the backend's own job store under runtime/). The scheduled runner inherits
 # this unit's environment, so it needs no separate cron env.
 Environment=SCHEDULER_DRY_RUN=false
+# Strategy isolation: container mode, docker runtime (§6). Rootless podman was
+# evaluated and is not viable from a systemd system service on Ubuntu 24.04 —
+# see deploy-ec2.sh. Docker auto-detect works too; explicit is deliberate.
+Environment=RUNTIME_ISOLATION=container
+Environment=CONTAINER_RUNTIME=docker
 
 # Auth + HTTPS: enforced behind the reverse proxy.
 Environment=AUTH_ENABLED=true
