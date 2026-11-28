@@ -133,6 +133,20 @@ fi
 # and the per-strategy cgroup limits (CONTAINER_MEMORY/CPUS/PIDS) are not
 # enforceable on rootless runs.
 run loginctl enable-linger "$SERVICE_USER" || log "WARNING: could not enable linger — container cgroup limits may be unenforced"
+# Pin rootless podman's RunRoot to the user's runtime dir. The default
+# (/tmp/containers-user-<uid>) is unusable inside the backend's unit
+# (PrivateTmp) and env plumbing (XDG_RUNTIME_DIR) is fragile across
+# subprocess paths — an explicit storage.conf is authoritative.
+if [ "$DRY_RUN" != "1" ]; then
+  SERVICE_UID="$(id -u "$SERVICE_USER")"
+  STORAGE_CONF="$SERVICE_HOME/.config/containers/storage.conf"
+  run install -d -m 700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$(dirname "$STORAGE_CONF")"
+  if [ ! -f "$STORAGE_CONF" ]; then
+    printf '[storage]\nrunroot = "/run/user/%s/containers"\n' "$SERVICE_UID" > "$STORAGE_CONF"
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$STORAGE_CONF"
+    log "pinned rootless RunRoot to /run/user/$SERVICE_UID/containers"
+  fi
+fi
 
 log "ensuring the Python interpreters"
 # The interpreters are checked independently of the platform venv: a venv that
