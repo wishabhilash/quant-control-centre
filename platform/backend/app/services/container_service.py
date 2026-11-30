@@ -298,6 +298,12 @@ class ContainerService:
             # the gateway by container name (the rewritten URL), and the
             # outbound NAT to brokers still applies on user-defined bridges.
             cmd += ["--network", self.settings.container_network]
+        elif "podman" not in binary:
+            # docker does not resolve host.docker.internal by default (podman
+            # auto-adds host.containers.internal) — map it to the default
+            # bridge gateway so the strategy can reach the host tick bus.
+            # The bus binds 127.0.0.1 AND the gateway address (172.17.0.1).
+            cmd += ["--add-host", "host.docker.internal:host-gateway"]
         cmd += ["-v", f"{workspace}:/workspace",
                "-v", f"{runtime_config_host_path}:"
                      f"{runtime_config_container_path}:ro",

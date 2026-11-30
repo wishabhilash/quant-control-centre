@@ -91,7 +91,7 @@ Requires=docker.service
 Restart=on-failure
 RestartSec=5s
 ExecStartPre=-/usr/bin/docker rm -f quant-tick-bus
-ExecStart=/usr/bin/docker run --rm --name quant-tick-bus --network host $REDIS_IMAGE --bind 127.0.0.1 --port 6379 --save "" --appendonly no
+ExecStart=/usr/bin/docker run --rm --name quant-tick-bus --network host $REDIS_IMAGE --bind "127.0.0.1 172.17.0.1" --port 6379 --save "" --appendonly no
 ExecStop=/usr/bin/docker stop quant-tick-bus
 
 [Install]
