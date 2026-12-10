@@ -38,10 +38,12 @@ class OrderRequest:
     supplies it alongside the platform-notation ``symbol``."""
 
     symbol: str                    # platform notation: EXCHANGE:SYMBOL-SERIES
-    instrument_id: str             # broker-native id (e.g. Dhan securityId)
-    exchange_segment: str          # broker-native segment (e.g. NSE_FNO)
     side: str                      # SIDE_BUY | SIDE_SELL
     quantity: int
+    instrument_id: str = ""        # broker-native id (Dhan securityId) —
+                                   # optional: the clients translate from the
+                                   # staged symbol master when omitted
+    exchange_segment: str = ""     # broker-native segment — derived when empty
     order_type: str = ORDER_TYPE_MARKET
     price: float = 0.0             # LIMIT price (ignored for MARKET)
     product: str = PRODUCT_MARGIN

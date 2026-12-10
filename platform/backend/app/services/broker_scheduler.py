@@ -22,6 +22,8 @@ log = get_logger("services.broker_scheduler")
 
 # Unique, stable job id per user *and* broker (APScheduler requires one).
 JOB_ID_FMT = "{broker}-token-{user_id}"
+#: The one daily symbol-master job (all brokers in one pass).
+SYMBOL_MASTER_JOB_ID = "symbol-master-daily"
 
 
 def job_id(broker: str, user_id: str) -> str:
@@ -37,6 +39,18 @@ def run_token_refresh(user_id: str, broker: str = "dhan") -> None:
     from app.api.deps import get_broker_service
 
     get_broker_service().refresh_token(user_id, broker)
+
+
+def run_symbol_master_refresh() -> None:
+    """The daily symbol-master job body (one job, every broker + the join).
+
+    Module-level for the same APScheduler-by-reference reason as above.
+    """
+    from app.api.deps import get_symbol_master_service
+
+    svc = get_symbol_master_service()
+    svc.refresh_all()
+    svc.build_quant_master()
 
 
 class BrokerScheduler:
@@ -104,6 +118,29 @@ class BrokerScheduler:
         log.info("daily %s token refresh scheduled for %s at %02d:00 %s",
                  broker, user_id,
                  self.settings.broker_token_hour if hour is None else hour,
+                 self.settings.default_timezone)
+
+    # --- the daily symbol-master download -----------------------------------
+    def schedule_symbol_masters(self) -> None:
+        """(Re-)register the ONE daily symbol-master job for all brokers.
+        Idempotent; skipped when the scheduler is disabled (tests)."""
+        if not self.enabled:
+            log.info("broker scheduler disabled — symbol-master download not "
+                     "scheduled")
+            return
+        self.start()
+        self._scheduler.add_job(
+            run_symbol_master_refresh,
+            trigger="cron",
+            hour=self.settings.symbol_master_hour,
+            minute=self.settings.symbol_master_minute,
+            id=SYMBOL_MASTER_JOB_ID,
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        log.info("daily symbol-master download scheduled at %02d:%02d %s",
+                 self.settings.symbol_master_hour,
+                 self.settings.symbol_master_minute,
                  self.settings.default_timezone)
 
     def unschedule(self, user_id: str, broker: str = "dhan") -> None:

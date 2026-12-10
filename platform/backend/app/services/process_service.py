@@ -465,6 +465,35 @@ class ProcessService:
             "data": self._data_section(doc),
         }
         p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        self._stage_symbol_master(doc.strategy_id)
+
+    def _stage_symbol_master(self, strategy_id: str) -> None:
+        """Copy the newest quant symbol master next to the runtime config.
+
+        Strategies translate platform symbols to broker ids through
+        ``quant_client.instruments``, which reads this local file — the run
+        never touches S3 or downloads anything. Fail-open: a missing/stale
+        master only means the lib will refuse symbol lookups loudly, it can
+        never delay or break a launch."""
+        try:
+            from app.services.symbol_master_service import SymbolMasterService
+            svc = SymbolMasterService(self.settings)
+            key = svc.latest_key("quant")
+            if key is None:
+                log.info("no quant symbol master in S3 yet — nothing staged "
+                         "for %s", strategy_id)
+                return
+            dst = self.runtime_config_path(strategy_id).parent \
+                / "symbol_master.csv.gz"
+            body = svc.storage.get_object(key)
+            tmp = dst.with_suffix(".tmp")
+            tmp.write_bytes(body)
+            tmp.replace(dst)  # atomic: readers never see a half-written file
+            log.info("symbol master staged for %s (%d bytes)",
+                     strategy_id, len(body))
+        except Exception as exc:  # noqa: BLE001 — must never block a run
+            log.warning("symbol master staging failed for %s (%s)",
+                        strategy_id, type(exc).__name__)
 
     def _broker_section(self, doc) -> dict:
         """The owner's broker credentials, or ``{}`` when none / unavailable."""

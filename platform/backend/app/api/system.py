@@ -79,3 +79,68 @@ def scheduler(svc: SchedulerService = Depends(get_scheduler_service),
                            runner_script=runner_script,
                            strategies_dir=str(settings.strategies_dir_path()),
                            detail=detail)
+
+
+# --- symbol masters ----------------------------------------------------------
+@router.get("/symbol-masters")
+def symbol_masters(settings: Settings = Depends(get_settings),
+                   store: StrategyStore = Depends(get_store)) -> dict:
+    """The CONSOLIDATED quant symbol master — the only file strategies use.
+
+    The raw per-broker vendor masters stay in S3 as the job's inputs (and
+    the audit trail); they are not surfaced here."""
+    from app.services.symbol_master_service import SymbolMasterService
+
+    svc = SymbolMasterService(settings, storage=store.storage)
+    info = svc.latest_info("quant") or {"broker": "quant", "key": None,
+                                        "date": None, "size_bytes": None,
+                                        "updated_at": None}
+    return {"brokers": [info]}
+
+
+@router.get("/symbol-masters/{broker}/download")
+def download_symbol_master(broker: str,
+                           settings: Settings = Depends(get_settings),
+                           store: StrategyStore = Depends(get_store)):
+    """The newest master's bytes (the browser downloads it as a .csv.gz)."""
+    from fastapi import Response
+    from app.services.symbol_master_service import SymbolMasterService
+
+    svc = SymbolMasterService(settings, storage=store.storage)
+    body = svc.get_body(broker)
+    if body is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            f"no symbol master stored for {broker!r}")
+    key = svc.latest_key(broker)
+    filename = (key or f"symbol-master-{broker}").rsplit("/", 1)[-1]
+    return Response(content=body, media_type="application/gzip",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{filename}"'})
+
+
+@router.post("/symbol-masters/{broker}/refresh")
+def refresh_symbol_master(broker: str,
+                          settings: Settings = Depends(get_settings),
+                          store: StrategyStore = Depends(get_store)) -> dict:
+    """Re-download and recreate ONE broker's master right now (the row's ↻).
+    Public data, authenticated callers only — the job itself needs no
+    credentials, and a failure never touches the stored object.
+
+    ``quant`` is the CONSOLIDATED master: it is not downloaded, it is built
+    from the two broker masters — so its refresh re-downloads both, then
+    rebuilds the join."""
+    from app.services.symbol_master_service import (SymbolMasterError,
+                                                    SymbolMasterService)
+
+    svc = SymbolMasterService(settings, storage=store.storage)
+    try:
+        if broker == "quant":
+            svc.refresh_all()
+            return svc.build_quant_master()
+        result = svc.refresh(broker)
+    except SymbolMasterError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if result.get("status") != "updated":
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                            result.get("error", "download failed"))
+    return result

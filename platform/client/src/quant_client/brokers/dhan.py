@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from .. import instruments
 from .base import (BrokerClient, BrokerError, OrderRequest, OrderResult,
                    ORDER_TYPE_LIMIT)
 
@@ -98,12 +99,19 @@ class DhanClient(BrokerClient):
 
     # --- the trade surface ---------------------------------------------------
     def place_order(self, req: OrderRequest) -> OrderResult:
+        # The platform symbol is the contract: the staged symbol master
+        # supplies the securityId and the segment when the caller omits them.
+        row = instruments.lookup(req.symbol) if not (
+            req.instrument_id and req.exchange_segment) else {}
+        security_id = req.instrument_id or row.get("dhan_security_id", "") \
+            or instruments.security_id(req.symbol)
+        exchange_segment = req.exchange_segment or self._segment_of(row)
         body = {
             "transactionType": req.side,
-            "exchangeSegment": req.exchange_segment,
+            "exchangeSegment": exchange_segment,
             "productType": req.product,
             "orderType": req.order_type,
-            "securityId": str(req.instrument_id),
+            "securityId": str(security_id),
             "quantity": int(req.quantity),
             "price": float(req.price) if req.order_type == ORDER_TYPE_LIMIT else 0.0,
             "disclosedQuantity": 0,
@@ -173,6 +181,18 @@ class DhanClient(BrokerClient):
             raise BrokerError(self._failed(res))
         data = res.get("data") or []
         return data if isinstance(data, list) else []
+
+    @staticmethod
+    def _segment_of(row: Dict[str, str]) -> str:
+        """The Dhan exchange segment derived from the master row
+        (exchange + kind: NSE + FUT → ``NSE_FNO``; MCX + COM → ``MCX_COMM``)."""
+        if not row:
+            raise BrokerError(
+                "no exchange_segment on the order and no staged symbol "
+                "master to derive it from — supply exchange_segment")
+        suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO", "CUR": "CURRENCY",
+                  "COM": "COMM"}.get(row.get("kind", ""), "EQ")
+        return f"{row.get('exchange', 'NSE')}_{suffix}"
 
     # --- normalized accessors over raw records -------------------------------
     def order_result_of(self, order: Dict[str, Any]) -> OrderResult:

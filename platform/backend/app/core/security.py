@@ -150,8 +150,10 @@ ADMIN_PRINCIPAL = Principal("admin", "admin", "Administrator", is_admin=True)
 
 
 def _principal_from_token(token: str, settings: Settings, user_store) -> Optional[Principal]:
-    # The admin token keeps working as a break-glass credential.
-    if settings.auth_enabled and settings.dev_api_token and \
+    # The admin token keeps working as a break-glass credential — including
+    # locally (auth disabled): DEV_API_TOKEN set ⇒ the token verifies, so the
+    # dashboard's operator-token mode works in development too.
+    if settings.dev_api_token and \
             hmac.compare_digest(token, settings.dev_api_token):
         return ADMIN_PRINCIPAL
     payload = decode_token(token, settings)

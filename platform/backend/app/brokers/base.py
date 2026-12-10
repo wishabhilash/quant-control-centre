@@ -15,7 +15,7 @@ credentials.
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Any
+from typing import Any, Tuple
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -59,6 +59,21 @@ class BrokerAdapter:
 
     # The registry key ("dhan", "fyers", …) — matches BrokerName in models.
     name: str = ""
+    # The broker's PUBLIC symbol-master file(s): (label, url) pairs. The
+    # symbol-master job downloads them daily, validates and combines them
+    # into ONE S3 object (symbol-masters/{broker}/{date}.csv). Public URLs —
+    # no credentials involved; this is data plumbing, not the token flow.
+    symbol_master_files: Tuple[Tuple[str, str], ...] = ()
+    # Columns that must be present in the combined master — a downloaded
+    # file missing these is refused and the previous day's object serves.
+    symbol_master_required_columns: Tuple[str, ...] = ()
+    # Do the broker's files carry a header row? (Dhan: yes. Fyers: NO — its
+    # files are positional data rows only, documented column by column.)
+    symbol_master_has_header: bool = True
+    # The documented column names, in file order (needed for headerless
+    # files: the combined object gets this header so it is self-describing,
+    # and validation checks the column count against it).
+    symbol_master_columns: Tuple[str, ...] = ()
     # The enable-form request DTO and the SSM credential payload DTO — both
     # live in app/models/broker.py (all DTOs in one place, mirrored by the
     # frontend types).

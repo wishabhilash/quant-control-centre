@@ -59,6 +59,13 @@ def get_broker_service() -> BrokerService:
 
 
 @lru_cache
+def get_symbol_master_service():
+    from app.services.symbol_master_service import SymbolMasterService
+
+    return SymbolMasterService(get_settings())
+
+
+@lru_cache
 def get_copy_service() -> "CopyService":
     from app.services.copy_service import CopyService
 

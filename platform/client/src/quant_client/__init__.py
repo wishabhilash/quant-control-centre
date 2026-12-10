@@ -4,6 +4,8 @@ Installed into every strategy venv by the deploy (option 1: the wheel ships
 inside the deploy artifact; never on PyPI). See README.md for the shape.
 """
 from .feed import TickFeed, TickFeedError, TickStaleError, load_runtime_config
+from .instruments import InstrumentsError, lookup, security_id
 
-__all__ = ["TickFeed", "TickFeedError", "TickStaleError", "load_runtime_config"]
+__all__ = ["TickFeed", "TickFeedError", "TickStaleError", "load_runtime_config",
+           "InstrumentsError", "lookup", "security_id"]
 __version__ = "0.5.0"

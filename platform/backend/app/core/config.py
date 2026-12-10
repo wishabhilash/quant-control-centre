@@ -101,6 +101,10 @@ class Settings(BaseSettings):
     # default_timezone (08:00 IST). Dhan's tokens expire daily; the TOTP-based
     # regeneration runs before the market opens.
     broker_token_hour: int = Field(default=8, alias="BROKER_TOKEN_HOUR")
+    # The daily symbol-master download (public broker CSVs → S3). 08:30 IST:
+    # after the 08:00 token rotation, before the 09:15 open.
+    symbol_master_hour: int = Field(default=8, alias="SYMBOL_MASTER_HOUR")
+    symbol_master_minute: int = Field(default=30, alias="SYMBOL_MASTER_MINUTE")
     # How many attempts the connect/refresh flow makes when Dhan answers
     # "Invalid TOTP" (each attempt waits for the next 30s TOTP cycle).
     broker_connect_attempts: int = Field(default=3, alias="BROKER_CONNECT_ATTEMPTS")

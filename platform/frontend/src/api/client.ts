@@ -475,6 +475,23 @@ export const logsApi = {
 export const systemApi = {
   health: () => request<HealthResponse>(`/system/health`),
   storage: () => request<StorageStatus>(`/system/storage`),
+  symbolMasters: () =>
+    request<{ brokers: Array<{ broker: string; key: string | null;
+      date: string | null; size_bytes: number | null;
+      updated_at: string | null }> }>(
+      `/system/symbol-masters`),
+  refreshSymbolMaster: (broker: string) =>
+    request<{ broker: string; status: string; key: string;
+      rows?: number; error?: string }>(
+      `/system/symbol-masters/${broker}/refresh`, { method: "POST" }),
+  /** Download the newest master as a blob (auth header attached). */
+  downloadSymbolMaster: async (broker: string) => {
+    const res = await fetch(
+      `${BASE}/system/symbol-masters/${broker}/download`,
+      { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return res;
+  },
   scheduler: () => request<SchedulerStatus>(`/system/scheduler`),
   /** The upcoming fire times of a cron expression (before it is saved). */
   cronPreview: (cron: string, timezone: string, count = 5) =>

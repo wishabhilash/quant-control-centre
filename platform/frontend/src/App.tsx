@@ -12,6 +12,7 @@ import { SystemSettings } from "./pages/SystemSettings";
 import { UsersPage } from "./pages/UsersPage";
 import { CopyTradingPage } from "./pages/CopyTradingPage";
 import { TutorialPage } from "./pages/TutorialPage";
+import { SymbolMastersPage } from "./pages/SymbolMastersPage";
 import {
   AUTH_REQUIRED_EVENT,
   AuthResponse,
@@ -75,6 +76,7 @@ export default function App() {
         {route.name === "broker-ticks" && (
           <TickDataPage broker={route.broker} />
         )}
+        {route.name === "symbol-masters" && <SymbolMastersPage />}
         {route.name === "account" && <AccountSettings />}
         {route.name === "settings" && <SystemSettings />}
         {route.name === "users" && <UsersPage />}

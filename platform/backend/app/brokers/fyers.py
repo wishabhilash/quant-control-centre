@@ -67,6 +67,31 @@ class FyersAdapter(BrokerAdapter):
     name = "fyers"
     enable_model = FyersEnableRequest
     secret_model = FyersSecret
+    # One file per exchange segment (docs: Symbol Master File) — combined
+    # into one object by the symbol-master job (a leading `Segment` column
+    # records which file each row came from).
+    symbol_master_files = (
+        ("NSE_CD", "https://public.fyers.in/sym_details/NSE_CD.csv"),
+        ("NSE_FO", "https://public.fyers.in/sym_details/NSE_FO.csv"),
+        ("NSE_COM", "https://public.fyers.in/sym_details/NSE_COM.csv"),
+        ("NSE_CM", "https://public.fyers.in/sym_details/NSE_CM.csv"),
+        ("BSE_CM", "https://public.fyers.in/sym_details/BSE_CM.csv"),
+        ("BSE_FO", "https://public.fyers.in/sym_details/BSE_FO.csv"),
+        ("MCX_COM", "https://public.fyers.in/sym_details/MCX_COM.csv"),
+    )
+    # The files have NO header row (verified live) — column order is the
+    # documented field list (Symbol Master File docs). The ticker is the
+    # identity every other Fyers API call uses.
+    symbol_master_has_header = False
+    symbol_master_columns = (
+        "Fytoken", "Symbol Details", "Exchange Instrument type",
+        "Minimum lot size", "Tick size", "ISIN", "Trading Session",
+        "Last update date", "Expiry date", "Symbol ticker", "Exchange",
+        "Segment", "Scrip code", "Underlying symbol", "Underlying scrip code",
+        "Strike price", "Option type", "Underlying FyToken",
+        "Reserved column", "Reserved column", "Reserved column",
+    )
+    symbol_master_required_columns = ("Symbol ticker",)
 
     def normalize(self, req: Any) -> dict:
         creds = self.secret_model(

@@ -43,6 +43,13 @@ class DhanAdapter(BrokerAdapter):
     name = "dhan"
     enable_model = DhanEnableRequest
     secret_model = DhanSecret
+    # One composite CSV covering every segment (the SEM_* columns the
+    # strategies' contract resolvers already parse — e.g. BTST's
+    # ContractResolver).
+    symbol_master_files = ((
+        "composite", "https://images.dhan.co/api-data/api-scrip-master.csv",
+    ),)
+    symbol_master_required_columns = ("SEM_CUSTOM_SYMBOL", "SEM_SMST_SECURITY_ID")
 
     def normalize(self, req: Any) -> dict:
         creds = self.secret_model(

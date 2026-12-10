@@ -450,6 +450,10 @@ class DeployService:
         when the image is absent, so a container-toolchain problem never
         blocks a deploy."""
         if self.settings.runtime_isolation != "container":
+            if strategy_id:
+                self._log(strategy_id, "container isolation: off "
+                          f"(RUNTIME_ISOLATION={self.settings.runtime_isolation})"
+                          " — no image will be built; runs use the venv")
             return
         svc = self.container_service
         if svc is None or not svc.is_available():

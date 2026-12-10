@@ -21,6 +21,9 @@ const items: { key: string; label: string; route: any; operatorOnly?: boolean; u
   { key: "tutorial", label: "Tutorial", route: { name: "tutorial" }, userOnly: true },
   // System Settings (infrastructure health) is an operator concern.
   { key: "settings", label: "System Settings", route: { name: "settings" }, operatorOnly: true },
+  // Symbol masters — the brokers' daily instrument files (public data);
+  // visible to everyone, the manual refresh is operator-only.
+  { key: "symbol-masters", label: "Symbol Masters", route: { name: "symbol-masters" } },
   // Administrative view — only for the operator (break-glass) session.
   { key: "users", label: "Users", route: { name: "users" }, operatorOnly: true },
 ];
