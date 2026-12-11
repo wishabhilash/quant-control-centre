@@ -23,7 +23,8 @@ import gzip
 import os
 from typing import Any, Dict, Optional
 
-__all__ = ["InstrumentsError", "load", "lookup", "security_id", "staged_path"]
+__all__ = ["InstrumentsError", "load", "lookup", "security_id", "staged_path",
+           "futures_contract", "futures_contracts"]
 
 
 class InstrumentsError(Exception):
@@ -95,3 +96,58 @@ def security_id(symbol: str) -> str:
             f"no Dhan security id for {symbol!r} in the staged master "
             "(the instrument may exist on Fyers only)")
     return sec
+
+
+# --- futures contract resolution (rollover-aware) -----------------------------
+def _ist_today():
+    import datetime as _dt
+    import zoneinfo
+    return _dt.datetime.now(zoneinfo.ZoneInfo("Asia/Kolkata")).date()
+
+
+def futures_contract(underlying: str, exchange: str = "NSE",
+                     rollover_days: int = 4) -> Dict[str, str]:
+    """The nearest ACTIVE futures contract for a base underlying.
+
+    Rollover-aware: contracts expiring within ``rollover_days`` calendar days
+    are skipped, so a strategy never enters a contract about to expire.
+    Returns ``{underlying, fyers_symbol, dhan_security_id, lot_size,
+    expiry_date}``; loud when nothing is active."""
+    import datetime as _dt
+
+    underlying = underlying.strip().upper()
+    cutoff = (_ist_today() + _dt.timedelta(days=rollover_days)).isoformat()
+    candidates = [
+        row for row in load().values()
+        if row.get("kind") == "FUT"
+        and row.get("underlying") == underlying
+        and row.get("exchange") == exchange
+        and row.get("expiry")
+        and row["expiry"] > cutoff
+        and row.get("dhan_security_id")
+    ]
+    if not candidates:
+        raise InstrumentsError(
+            f"no active futures contract for {underlying!r} on {exchange} "
+            f"(expiry after {cutoff})")
+    row = min(candidates, key=lambda r: r["expiry"])
+    return {
+        "underlying": underlying,
+        "fyers_symbol": row["symbol"],
+        "dhan_security_id": row["dhan_security_id"],
+        "lot_size": int(float(row.get("lot_size") or 0) or 0),
+        "expiry_date": row["expiry"],
+    }
+
+
+def futures_contracts(underlyings, exchange: str = "NSE",
+                      rollover_days: int = 4) -> list:
+    """Resolve a universe; underlyings with no active contract are skipped
+    with a warning (one missing name never sinks the list)."""
+    out = []
+    for underlying in underlyings:
+        try:
+            out.append(futures_contract(underlying, exchange, rollover_days))
+        except InstrumentsError as exc:
+            print(f"Warning: {exc}")
+    return out

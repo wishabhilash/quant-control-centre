@@ -16,6 +16,7 @@ from quant_client.brokers import (Broker, BrokerError, DhanClient,
 
 CONFIG = {
     "strategy_id": "STR-005",
+    "allocation": {"capital": 200000.0},
     "brokers": {"dhan": {"client_id": "CID-1", "access_token": "tok-1"}},
 }
 
@@ -97,8 +98,11 @@ def test_enter_stamps_unique_tags_and_sends_correlation_id(staged):
     r2 = b.enter(_req())
     assert r1.tag_id.startswith("STR-005-")
     assert r1.tag_id != r2.tag_id
-    assert t.calls[0]["body"]["correlationId"] == r1.tag_id
-    assert t.calls[1]["body"]["correlationId"] == r2.tag_id
+    # the gate's margin calls come first; the ORDER calls carry the tags
+    orders = [c for c in t.calls
+              if c["url"].endswith("/orders") and c["method"] == "POST"]
+    assert orders[0]["body"]["correlationId"] == r1.tag_id
+    assert orders[1]["body"]["correlationId"] == r2.tag_id
 
 
 def test_exit_places_without_a_margin_call(staged):

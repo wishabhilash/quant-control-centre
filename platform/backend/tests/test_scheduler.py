@@ -53,8 +53,11 @@ class SpyScheduler:
 
 
 def _create(strategy_service):
+    # an allocated strategy: unallocated ones never arm schedules (the DFA
+    # cannot gate them), so every scheduling test needs capital
     return strategy_service.create(
-        StrategyCreate(name="Gamma", files={"main.py": "print(1)"})
+        StrategyCreate(name="Gamma", allocation=200000.0,
+                       files={"main.py": "print(1)"})
     )
 
 

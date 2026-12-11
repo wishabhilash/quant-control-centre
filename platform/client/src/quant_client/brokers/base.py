@@ -21,6 +21,7 @@ PRODUCT_INTRADAY = "INTRADAY"
 PRODUCT_MARGIN = "MARGIN"
 
 VALIDITY_DAY = "DAY"
+VALIDITY_IOC = "IOC"
 
 
 class BrokerError(Exception):
@@ -33,17 +34,13 @@ class BrokerError(Exception):
 class OrderRequest:
     """A normalized order intent, broker-agnostic.
 
-    ``instrument_id`` is the broker's NATIVE instrument id (Dhan's
-    ``securityId``) — brokers execute by their own ids, so the caller
-    supplies it alongside the platform-notation ``symbol``."""
+    ``symbol`` is the platform notation (Fyers style) — the ONLY identifier
+    a strategy supplies. The broker clients translate it to their native ids
+    through the staged symbol master."""
 
     symbol: str                    # platform notation: EXCHANGE:SYMBOL-SERIES
     side: str                      # SIDE_BUY | SIDE_SELL
     quantity: int
-    instrument_id: str = ""        # broker-native id (Dhan securityId) —
-                                   # optional: the clients translate from the
-                                   # staged symbol master when omitted
-    exchange_segment: str = ""     # broker-native segment — derived when empty
     order_type: str = ORDER_TYPE_MARKET
     price: float = 0.0             # LIMIT price (ignored for MARKET)
     product: str = PRODUCT_MARGIN

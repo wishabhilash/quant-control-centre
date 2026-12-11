@@ -107,3 +107,79 @@ def test_summary_discloses_unstaged_source_changes(strategy_service,
     code.save_code(doc.strategy_id, CodeUpdate(files={"main.py": "print('v2')\n"}))
     assert strategy_service.to_summary(
         strategy_service.get(doc.strategy_id)).source_changed is True
+
+
+def test_allocation_is_required_for_user_created_strategies(strategy_service):
+    """The virtual sub-account: nothing exists without capital. The API
+    refuses a create without a positive allocation (the service itself
+    allows None — copies are created internally, unallocated)."""
+    from fastapi import HTTPException
+    from app.api.strategies import create_strategy
+    from app.core.security import Principal
+    from app.models.strategy import StrategyCreate
+
+    principal = Principal("u1", "m1")
+    with pytest.raises(HTTPException) as exc:
+        create_strategy(StrategyCreate(name="No capital",
+                                       files={"main.py": "x=1"}),
+                        principal=principal, svc=strategy_service)
+    assert exc.value.status_code == 400
+    assert "allocation" in str(exc.value.detail)
+
+    doc = create_strategy(StrategyCreate(name="Funded", allocation=200000.0,
+                                         files={"main.py": "x=1"}),
+                          principal=principal, svc=strategy_service)
+    assert doc.allocation == 200000.0
+
+
+def test_legacy_documents_must_be_allocated_on_their_next_save(strategy_service):
+    from fastapi import HTTPException
+    from app.api.strategies import update_strategy
+    from app.core.security import Principal
+    from app.models.strategy import StrategyCreate, StrategyUpdate
+
+    principal = Principal("u1", "m1")
+    doc = strategy_service.create(StrategyCreate(name="Legacy",
+                                                 files={"main.py": "x=1"}),
+                                  owner_id="u1")
+    assert doc.allocation is None
+    with pytest.raises(HTTPException) as exc:
+        update_strategy(doc.strategy_id, StrategyUpdate(name="Renamed"),
+                        principal=principal, svc=strategy_service,
+                        copy=_NoopCopy())
+    assert exc.value.status_code == 400
+
+    updated = update_strategy(doc.strategy_id,
+                              StrategyUpdate(allocation=150000.0),
+                              principal=principal, svc=strategy_service,
+                              copy=_NoopCopy())
+    assert updated.allocation == 150000.0
+
+
+class _NoopCopy:
+    def sync_entry(self, doc):
+        return None
+
+
+def test_unallocated_strategies_never_arm_schedules(strategy_service, settings):
+    """A followed copy is born unallocated; its enabled schedules must not
+    register until the follower assigns capital."""
+    from app.services.scheduler_service import SchedulerService
+
+    doc = strategy_service.create(StrategyCreate(name="Copy",
+                                                 files={"main.py": "x=1"}),
+                                  owner_id="u1")
+    strategy_service.update(doc.strategy_id,
+                            __import__("app.models.strategy",
+                                       fromlist=["StrategyUpdate"]).StrategyUpdate(
+                                enabled=True))
+    sched = SchedulerService(settings, strategy_service=strategy_service)
+    sched.create_schedule(doc.strategy_id, "hourly", "0 * * * *",
+                          "Asia/Kolkata", True)
+    assert sched.collect_enabled_schedules() == []
+
+    strategy_service.update(doc.strategy_id,
+                            __import__("app.models.strategy",
+                                       fromlist=["StrategyUpdate"]).StrategyUpdate(
+                                allocation=100000.0))
+    assert len(sched.collect_enabled_schedules()) == 1

@@ -1,0 +1,258 @@
+"""Market-data clients: history and quotes, one per broker.
+
+The DATA side is deliberately separate from the TRADE side (``Broker``):
+a strategy often reads from one broker and trades on another (BTST reads
+Fyers history and places orders on Dhan). Each broker's data API lives in
+its own client behind one normalized interface::
+
+    from quant_client import Data
+
+    data = Data("fyers", config)          # loud: unknown / not connected
+    candles = data.history("NSE:SBIN-EQ", "5", "2026-12-01", "2026-12-11")
+    # -> [[ts_epoch, open, high, low, close, volume], ...]
+    q = data.quote("NSE:SBIN-EQ")         # -> {"symbol", "ltp", "raw"}
+
+Design invariants (same as the rest of the lib):
+
+- **Normalized**: candles are ``[ts, o, h, l, c, v]`` lists (no pandas in the
+  lib — strategies convert); quotes carry ``ltp``.
+- **Loud**: unknown broker, missing connection, or a broker error raises
+  ``DataError`` with the broker's real message — never an empty frame that
+  looks like "no data".
+- **Symbols are platform notation** (Fyers style); each client translates to
+  its own wire format (Dhan resolves the securityId from the staged master).
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List, Optional
+
+__all__ = ["DataError", "DataClient", "FyersDataClient", "DhanDataClient",
+           "DATA_CLIENTS", "Data"]
+
+
+class DataError(Exception):
+    """A market-data call failed — carries the broker's real verdict."""
+
+
+class DataClient(ABC):
+    """The normalized market-data surface.
+
+    ``history()`` is the PUBLIC call and handles pagination itself: brokers
+    cap how much one request may cover (Fyers: ~366 days daily / ~100 days
+    intraday), so long ranges are fetched in chunks, concatenated, deduped by
+    timestamp and sorted — every strategy gets the whole range from one call.
+    Each broker implements the single-request primitive ``_history_once``."""
+
+    name: str = "?"
+
+    #: Max calendar days per request, by resolution family.
+    CHUNK_DAYS_DAILY = 300
+    CHUNK_DAYS_INTRADAY = 90
+
+    def history(self, symbol: str, resolution: str,
+                range_from: str, range_to: str) -> List[List[Any]]:
+        """Candles over [range_from, range_to] as ``[ts, o, h, l, c, v]``,
+        transparently paginated."""
+        import datetime as _dt
+
+        def _d(value: str) -> _dt.date:
+            return _dt.date.fromisoformat(str(value)[:10])
+
+        start, end = _d(range_from), _d(range_to)
+        chunk = (self.CHUNK_DAYS_DAILY if str(resolution).upper() == "D"
+                 else self.CHUNK_DAYS_INTRADAY)
+        candles: List[List[Any]] = []
+        cursor = end
+        while cursor >= start:
+            chunk_start = max(cursor - _dt.timedelta(days=chunk), start)
+            candles.extend(self._history_once(
+                symbol, resolution, chunk_start.isoformat(),
+                cursor.isoformat()))
+            cursor = chunk_start - _dt.timedelta(days=1)
+        # dedupe by timestamp, chronological
+        by_ts = {c[0]: c for c in candles}
+        return [by_ts[ts] for ts in sorted(by_ts)]
+
+    @abstractmethod
+    def _history_once(self, symbol: str, resolution: str,
+                      range_from: str, range_to: str) -> List[List[Any]]:
+        """ONE broker request's candles (the chunking primitive)."""
+
+    @abstractmethod
+    def quote(self, symbol: str) -> Dict[str, Any]:
+        """The latest quote: ``{"symbol", "ltp", "raw"}``."""
+
+
+# --- Fyers --------------------------------------------------------------------
+class FyersDataClient(DataClient):
+    """Fyers v3 data API: ``GET /data/history`` and ``GET /data/quotes``.
+
+    The 50-symbol GET quotes route is the only usable one from the box (the
+    POST-1000 variant is Cloudflare-blocked); single-symbol quotes are what
+    this client exposes."""
+
+    name = "fyers"
+    BASE = "https://api-t1.fyers.in/data"
+
+    def __init__(self, client_id: str, access_token: str, transport=None):
+        if not client_id or not access_token:
+            raise DataError(
+                "Fyers credentials missing — connect Fyers for the account")
+        self.headers = {"Authorization": f"{client_id}:{access_token}"}
+        self._transport = transport or self._requests_get
+
+    @classmethod
+    def from_config(cls, section: Dict[str, Any]) -> "FyersDataClient":
+        return cls(str(section.get("client_id", "")),
+                   str(section.get("access_token", "")))
+
+    @staticmethod
+    def _requests_get(url: str, headers: Dict[str, str],
+                      params: Dict[str, str]) -> Dict[str, Any]:
+        import requests
+        resp = requests.get(url, headers=headers, params=params, timeout=20)
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise DataError(f"Fyers returned non-JSON (HTTP {resp.status_code})") from exc
+
+    def _history_once(self, symbol: str, resolution: str,
+                      range_from: str, range_to: str) -> List[List[Any]]:
+        payload = self._transport(
+            f"{self.BASE}/history", self.headers,
+            {"symbol": symbol, "resolution": resolution, "date_format": "1",
+             "range_from": range_from, "range_to": range_to, "cont_flag": "1"})
+        if payload.get("s") != "ok" or "candles" not in payload:
+            raise DataError(
+                f"Fyers history failed for {symbol}: "
+                f"{payload.get('message', payload)}")
+        return [list(c) for c in payload["candles"]]
+
+    def quote(self, symbol: str) -> Dict[str, Any]:
+        payload = self._transport(
+            f"{self.BASE}/quotes", self.headers, {"symbols": symbol})
+        if payload.get("s") != "ok" or not payload.get("d"):
+            raise DataError(
+                f"Fyers quote failed for {symbol}: "
+                f"{payload.get('message', payload)}")
+        entry = payload["d"][0]
+        return {"symbol": symbol,
+                "ltp": float((entry.get("v") or {}).get("lp", 0.0) or 0.0),
+                "raw": entry}
+
+
+# --- Dhan ---------------------------------------------------------------------
+class DhanDataClient(DataClient):
+    """Dhan v2 data API: ``POST /charts/intraday`` and ``POST /marketfeed/quote``.
+
+    Symbols are translated through the staged quant symbol master (the same
+    dictionary the trade client uses) — the charts API needs the securityId,
+    the exchange segment and Dhan's instrument name."""
+
+    name = "dhan"
+    BASE = "https://api.dhan.co/v2"
+
+    def __init__(self, client_id: str, access_token: str, transport=None):
+        if not client_id or not access_token:
+            raise DataError(
+                "Dhan credentials missing — connect Dhan for the account")
+        self.client_id = client_id
+        self.access_token = access_token
+        self._transport = transport or self._requests_post
+
+    @classmethod
+    def from_config(cls, section: Dict[str, Any]) -> "DhanDataClient":
+        return cls(str(section.get("client_id", "")),
+                   str(section.get("access_token", "")))
+
+    @staticmethod
+    def _requests_post(url: str, headers: Dict[str, str],
+                       body: Dict[str, Any]) -> Dict[str, Any]:
+        import requests
+        resp = requests.post(url, headers=headers, json=body, timeout=20)
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise DataError(f"Dhan returned non-JSON (HTTP {resp.status_code})") from exc
+
+    def _headers(self) -> Dict[str, str]:
+        return {"access-token": self.access_token,
+                "client-id": self.client_id,
+                "Content-Type": "application/json",
+                "Accept": "application/json"}
+
+    def _resolve(self, symbol: str) -> Dict[str, str]:
+        from . import instruments
+        row = instruments.lookup(symbol)
+        security_id = (row.get("dhan_security_id") or "").strip()
+        if not security_id:
+            raise DataError(f"no Dhan security id for {symbol!r}")
+        return {"security_id": security_id,
+                "segment": _segment_of(row),
+                "instrument": (row.get("dhan_instrument") or "").strip()}
+
+    def _history_once(self, symbol: str, resolution: str,
+                      range_from: str, range_to: str) -> List[List[Any]]:
+        ref = self._resolve(symbol)
+        payload = self._transport(
+            f"{self.BASE}/charts/intraday", self._headers(),
+            {"securityId": ref["security_id"],
+             "exchangeSegment": ref["segment"],
+             "instrument": ref["instrument"],
+             "interval": str(resolution),
+             "fromDate": range_from, "toDate": range_to})
+        if payload.get("status") != "success":
+            raise DataError(
+                f"Dhan history failed for {symbol}: "
+                f"{payload.get('remarks', payload)}")
+        data = payload.get("data") or {}
+        ts = data.get("timestamp") or []
+        opens = data.get("open") or []
+        highs = data.get("high") or []
+        lows = data.get("low") or []
+        closes = data.get("close") or []
+        volumes = data.get("volume") or []
+        return [[t, o, h, l, c, v] for t, o, h, l, c, v in
+                zip(ts, opens, highs, lows, closes, volumes)]
+
+    def quote(self, symbol: str) -> Dict[str, Any]:
+        ref = self._resolve(symbol)
+        payload = self._transport(
+            f"{self.BASE}/marketfeed/quote", self._headers(),
+            {ref["segment"]: [ref["security_id"]]})
+        if payload.get("status") != "success":
+            raise DataError(
+                f"Dhan quote failed for {symbol}: "
+                f"{payload.get('remarks', payload)}")
+        data = (payload.get("data") or {}).get(ref["segment"]) or {}
+        entry = data.get(ref["security_id"]) or {}
+        return {"symbol": symbol,
+                "ltp": float(entry.get("last_price", 0.0) or 0.0),
+                "raw": entry}
+
+
+def _segment_of(row: Dict[str, str]) -> str:
+    """Dhan's exchange segment from a master row (NSE + FUT → NSE_FNO)."""
+    suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO", "CUR": "CURRENCY",
+              "COM": "COMM"}.get(row.get("kind", ""), "EQ")
+    return f"{row.get('exchange', 'NSE')}_{suffix}"
+
+
+DATA_CLIENTS = {"fyers": FyersDataClient, "dhan": DhanDataClient}
+
+
+def Data(name: str, config: Optional[Dict[str, Any]] = None) -> DataClient:
+    """The one data entry point: ``Data("fyers", config)`` → a data client.
+
+    Loud on both failure modes — an unknown broker and a broker the account
+    has not connected."""
+    if name not in DATA_CLIENTS:
+        raise DataError(
+            f"unknown data broker {name!r} — available: {sorted(DATA_CLIENTS)}")
+    section = ((config or {}).get("brokers") or {}).get(name)
+    if not section:
+        raise DataError(
+            f"{name} is not connected for this account — connect it in the "
+            f"Brokers tab (config['brokers']['{name}'] is missing)")
+    return DATA_CLIENTS[name].from_config(section)

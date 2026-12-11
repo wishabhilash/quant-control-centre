@@ -40,6 +40,31 @@ class FakeTransport:
         return _R()
 
 
+@pytest.fixture(autouse=True)
+def staged_master(tmp_path, monkeypatch):
+    """place_order always translates through the staged symbol master."""
+    import csv
+    import gzip
+    import io
+    from quant_client import instruments
+
+    rc = tmp_path / "runtime_config.json"
+    rc.write_text("{}")
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["symbol", "exchange", "segment", "kind", "underlying",
+                "expiry", "strike", "option_type", "lot_size", "tick_size",
+                "name", "fytoken", "dhan_security_id", "dhan_trading_symbol",
+                "dhan_instrument"])
+    w.writerow(["NSE:MARUTI26NOVFUT", "NSE", "NSE_FO", "FUT", "MARUTI",
+                "2026-11-26", "", "XX", "100", "0.1", "x", "t", "1333",
+                "MARUTI-Nov2026-FUT", "FUTSTK"])
+    (tmp_path / "symbol_master.csv.gz").write_bytes(
+        gzip.compress(out.getvalue().encode()))
+    monkeypatch.setenv("QUANT_RUNTIME_CONFIG", str(rc))
+    instruments._cache.clear()
+
+
 def client(transport) -> DhanClient:
     return DhanClient("CID-1", "tok-1", transport=transport)
 
@@ -50,8 +75,7 @@ def auth_headers(headers):
 
 
 def req() -> OrderRequest:
-    return OrderRequest(symbol="NSE:MARUTI26NOVFUT", instrument_id="1333",
-                        exchange_segment="NSE_FNO", side=SIDE_BUY,
+    return OrderRequest(symbol="NSE:MARUTI26NOVFUT", side=SIDE_BUY,
                         quantity=100, order_type=ORDER_TYPE_LIMIT,
                         price=13541.0, product=PRODUCT_MARGIN)
 
@@ -59,18 +83,15 @@ def req() -> OrderRequest:
 # --- request validation -------------------------------------------------------
 def test_limit_order_requires_a_price():
     with pytest.raises(BrokerError):
-        OrderRequest(symbol="NSE:X", instrument_id="1",
-                     exchange_segment="NSE_FNO", side=SIDE_BUY, quantity=1,
+        OrderRequest(symbol="NSE:X", side=SIDE_BUY, quantity=1,
                      order_type=ORDER_TYPE_LIMIT, price=0.0)
 
 
 def test_invalid_side_and_type_are_rejected():
     with pytest.raises(BrokerError):
-        OrderRequest(symbol="NSE:X", instrument_id="1",
-                     exchange_segment="NSE_FNO", side="SIDEWAYS", quantity=1)
+        OrderRequest(symbol="NSE:X", side="SIDEWAYS", quantity=1)
     with pytest.raises(BrokerError):
-        OrderRequest(symbol="NSE:X", instrument_id="1",
-                     exchange_segment="NSE_FNO", side=SIDE_BUY, quantity=1,
+        OrderRequest(symbol="NSE:X", side=SIDE_BUY, quantity=1,
                      order_type="ICEBERG")
 
 

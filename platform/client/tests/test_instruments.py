@@ -83,25 +83,6 @@ def test_dhan_order_translates_symbol_to_security_id(staged):
     assert calls[0]["exchangeSegment"] == "NSE_FNO"
 
 
-def test_caller_supplied_ids_still_win(staged):
-    calls = []
-
-    def transport(method, url, headers, body):
-        calls.append(body)
-        class _R:
-            status_code = 200
-            def json(self):
-                return {"status": "success", "data": {"orderId": "O-1"}}
-        return _R()
-
-    client = DhanClient("CID", "tok", transport=transport)
-    client.place_order(OrderRequest(
-        symbol="NSE:RELIANCE26DECFUT", instrument_id="99999",
-        exchange_segment="NSE_FNO", side=SIDE_BUY, quantity=1,
-        product=PRODUCT_MARGIN))
-    assert calls[0]["securityId"] == "99999"
-
-
 def test_symbol_outside_the_master_never_trades(staged):
     client = DhanClient("CID", "tok",
                         transport=lambda *a, **k: pytest.fail("must not call"))
@@ -109,3 +90,49 @@ def test_symbol_outside_the_master_never_trades(staged):
         client.place_order(OrderRequest(
             symbol="NSE:UNKNOWN-EQ", side=SIDE_BUY, quantity=1,
             product=PRODUCT_MARGIN))
+
+
+def test_futures_contract_picks_the_nearest_beyond_rollover(staged):
+    """Rollover-aware: the nearest expiry BEYOND the rollover window wins."""
+    import datetime as dt
+    import gzip, csv, io
+    from quant_client import instruments as ins
+
+    today = ins._ist_today()
+    near = (today + dt.timedelta(days=2)).isoformat()    # inside rollover
+    mid = (today + dt.timedelta(days=20)).isoformat()    # the pick
+    far = (today + dt.timedelta(days=50)).isoformat()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["symbol", "exchange", "segment", "kind", "underlying",
+                "expiry", "strike", "option_type", "lot_size", "tick_size",
+                "name", "fytoken", "dhan_security_id", "dhan_trading_symbol",
+                "dhan_instrument"])
+    for sym, exp, sec in (("NSE:X26NEARFUT", near, "1"),
+                          ("NSE:X26MIDFUT", mid, "2"),
+                          ("NSE:X26FARFUT", far, "3")):
+        w.writerow([sym, "NSE", "NSE_FO", "FUT", "X", exp, "", "XX", "10",
+                    "0.1", "x", "t", sec, "X-FUT", "FUTSTK"])
+    import os
+    rc = os.environ["QUANT_RUNTIME_CONFIG"]
+    import pathlib
+    (pathlib.Path(rc).parent / "symbol_master.csv.gz").write_bytes(
+        gzip.compress(out.getvalue().encode()))
+    ins._cache.clear()
+
+    contract = ins.futures_contract("X")
+    assert contract["fyers_symbol"] == "NSE:X26MIDFUT"
+    assert contract["dhan_security_id"] == "2"
+    assert contract["lot_size"] == 10
+
+
+def test_futures_contract_unknown_underlying_is_loud(staged):
+    from quant_client import instruments as ins
+    with pytest.raises(ins.InstrumentsError, match="no active futures"):
+        ins.futures_contract("NOPE")
+
+
+def test_futures_contracts_skips_missing_names(staged):
+    from quant_client import instruments as ins
+    resolved = ins.futures_contracts(["RELIANCE", "NOPE"])
+    assert [c["underlying"] for c in resolved] == ["RELIANCE"]

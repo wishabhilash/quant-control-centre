@@ -24,9 +24,8 @@ Normalized vocabulary (broker-neutral):
 - ``order_type``: ``MARKET`` | ``LIMIT``
 - ``product``: ``CNC`` | ``INTRADAY`` | ``MARGIN``
 - ``symbol``: platform notation ``EXCHANGE:SYMBOL-SERIES`` (e.g. NSE:SBIN-EQ)
-- ``instrument_id``: the broker's NATIVE instrument id (e.g. Dhan's
-  ``securityId``) — brokers trade by their own ids, so the caller supplies
-  both.
+  — the only identifier a strategy supplies; the clients translate it to
+  their native ids from the staged symbol master.
 """
 from __future__ import annotations
 
@@ -35,7 +34,8 @@ from typing import Any, Dict, Optional
 
 from .base import (BrokerClient, BrokerError, OrderRequest, OrderResult,
                    ORDER_TYPE_LIMIT, ORDER_TYPE_MARKET, PRODUCT_CNC,
-                   PRODUCT_INTRADAY, PRODUCT_MARGIN, SIDE_BUY, SIDE_SELL)
+                   PRODUCT_INTRADAY, PRODUCT_MARGIN, SIDE_BUY, SIDE_SELL,
+                   VALIDITY_DAY, VALIDITY_IOC)
 from .dhan import DhanClient
 from .session import Broker, BrokerSession
 
@@ -46,4 +46,5 @@ __all__ = [
     "DhanClient", "BROKERS", "Broker", "BrokerSession",
     "SIDE_BUY", "SIDE_SELL", "ORDER_TYPE_MARKET", "ORDER_TYPE_LIMIT",
     "PRODUCT_CNC", "PRODUCT_INTRADAY", "PRODUCT_MARGIN",
+    "VALIDITY_DAY", "VALIDITY_IOC",
 ]

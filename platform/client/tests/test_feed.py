@@ -89,7 +89,7 @@ class FakeClient:
             if action == "subscribe":
                 frame["added"] = [s for s in symbols if s in self._claims]
                 frame["snapshot"] = {"NSE:SBIN-EQ": {"v": 1, "ltp": 812.35}}
-            self._frames.append(frame)
+            self._frames.insert(0, frame)
         return 1
 
     def close(self):
@@ -397,3 +397,44 @@ def test_stream_reconnects_after_a_redis_blip(monkeypatch):
     feed._reconnect()
     assert feed._pubsub is None  # still down, but the stream did not raise here
     feed.close()
+
+
+def test_quote_returns_the_streams_tick_first():
+    """The repeating pattern lives in quote(): ensure, wait for THIS
+    instrument's tick, return its LTP — no REST call needed."""
+    tick = {"type": "tick", "instrument": {"exchange": "NSE",
+                                           "symbol": "SBIN-EQ"},
+            "ltp": 812.5, "ts_gateway": time.time()}
+    client = FakeClient(frames=[tick])
+    feed = TickFeed(_config(), client=client)
+    assert feed.quote("NSE:SBIN-EQ", timeout=2) == 812.5
+    feed.close()
+
+
+def test_quote_falls_back_to_the_brokers_data_api(monkeypatch):
+    """No tick on the stream → the broker's REST quote API (same broker as
+    the feed; the wire format stays in the data client)."""
+    calls = []
+
+    class FakeData:
+        def __init__(self, name, config):
+            calls.append((name, config))
+
+        def quote(self, symbol):
+            return {"symbol": symbol, "ltp": 812.5, "raw": {}}
+
+    import quant_client.data as data_mod
+    monkeypatch.setattr(data_mod, "Data", FakeData)
+    client = FakeClient()
+    feed = TickFeed(_config(), client=client)
+    assert feed.quote("NSE:SBIN-EQ", timeout=0.2) == 812.5
+    assert calls[0][0] == "fyers"          # the feed's own broker
+    feed.close()
+
+
+def test_several_gateways_require_an_explicit_broker():
+    config = {"data": {"gateway": {
+        "fyers": {"channel": "ticks:U:fyers", "url": "redis://x"},
+        "dhan": {"channel": "ticks:U:dhan", "url": "redis://x"}}}}
+    with pytest.raises(TickFeedError, match="several tick gateways"):
+        TickFeed(config, client=FakeClient())

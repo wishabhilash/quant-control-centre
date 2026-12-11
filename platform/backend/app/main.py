@@ -47,6 +47,8 @@ def _startup_broker_scheduler() -> None:
         # the daily symbol-master download (public broker CSVs → S3) rides
         # the same in-process scheduler as the token rotation
         get_broker_scheduler().schedule_symbol_masters()
+        # the daily DFA reconcile (exact charges + drift, after the close)
+        get_broker_scheduler().schedule_dfa_reconcile()
         get_tick_service().reconcile_on_startup()  # re-arm enabled tick feeds
     except Exception as exc:  # noqa: BLE001 — logged, never fatal
         log.warning("broker scheduler not started: %s", exc)

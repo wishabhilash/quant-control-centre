@@ -322,6 +322,13 @@ export const strategiesApi = {
   get: (id: string) => request<StrategyDocument>(`/strategies/${id}`),
   /** The workspace header's update signals: saved-vs-deployed divergence
    *  and, for a followed copy, whether the leader has published changes. */
+  funds: (id: string) =>
+    request<{ strategy_id: string; allocation: number | null;
+      state: { balance: number; reserved: number; available: number;
+        positions: Record<string, { qty: number; avg_price: number;
+          reserve: number }>;
+        needs_reconcile: boolean; last_folded_date: string | null } | null;
+      error?: string }>(`/strategies/${id}/funds`),
   sourceState: (id: string) =>
     request<{ source_changed: boolean; leader_updated: boolean }>(
       `/strategies/${id}/source-state`),

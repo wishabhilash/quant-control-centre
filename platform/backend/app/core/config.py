@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     # after the 08:00 token rotation, before the 09:15 open.
     symbol_master_hour: int = Field(default=8, alias="SYMBOL_MASTER_HOUR")
     symbol_master_minute: int = Field(default=30, alias="SYMBOL_MASTER_MINUTE")
+    # The DFA reconcile job: after the close, fold the day's exact charges
+    # into every strategy's passbook and check for drift.
+    dfa_reconcile_hour: int = Field(default=15, alias="DFA_RECONCILE_HOUR")
+    dfa_reconcile_minute: int = Field(default=45, alias="DFA_RECONCILE_MINUTE")
     # How many attempts the connect/refresh flow makes when Dhan answers
     # "Invalid TOTP" (each attempt waits for the next 30s TOTP cycle).
     broker_connect_attempts: int = Field(default=3, alias="BROKER_CONNECT_ATTEMPTS")

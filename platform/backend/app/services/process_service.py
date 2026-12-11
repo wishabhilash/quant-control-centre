@@ -464,6 +464,11 @@ class ProcessService:
             # hard-coded channel or a socket of its own.
             "data": self._data_section(doc),
         }
+        # The strategy's virtual sub-account: the DFA gates every entry on
+        # this capital. Absent for unallocated copies (they cannot arm
+        # schedules — the reconcile skips them).
+        if doc.allocation is not None:
+            payload["allocation"] = {"capital": float(doc.allocation)}
         p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         self._stage_symbol_master(doc.strategy_id)
 

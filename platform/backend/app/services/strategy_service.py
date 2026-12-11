@@ -67,6 +67,7 @@ class StrategyService:
             description=req.description,
             enabled=req.enabled,
             owner_id=owner_id,
+            allocation=req.allocation,
             code=code,
             configuration=Configuration(parameters=req.parameters),
             schedules=[],
@@ -152,6 +153,8 @@ class StrategyService:
         if patch.enabled is not None:
             doc.enabled = patch.enabled
             enabled_changed = True
+        if patch.allocation is not None:
+            doc.allocation = patch.allocation
         if patch.configuration is not None:
             doc.configuration = patch.configuration
         updated = self.store.update_document(doc, if_match_etag=if_match_etag)
@@ -235,6 +238,7 @@ class StrategyService:
             # displayed "copy off" while it was live in the Universe).
             copy_trading=doc.copy_trading,
             copied=doc.copied_from is not None,
+            allocation=doc.allocation,
             source_changed=state["source_changed"],
             leader_updated=state["leader_updated"],
         )

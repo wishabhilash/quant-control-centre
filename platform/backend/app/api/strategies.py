@@ -120,6 +120,12 @@ def follow_strategy(strategy_id: str,
 @router.post("", response_model=StrategyDocument, status_code=status.HTTP_201_CREATED)
 def create_strategy(req: StrategyCreate, principal: Principal = Depends(get_current_user),
                     svc: StrategyService = Depends(get_strategy_service)) -> StrategyDocument:
+    # The virtual sub-account: a strategy must declare its capital at birth —
+    # nothing exists without an allocation (the DFA gates every entry on it).
+    if req.allocation is None or float(req.allocation) <= 0:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "allocation is required: set the strategy's initial capital (₹)")
     return svc.create(req, owner_id=None if principal.is_admin else principal.user_id)
 
 
@@ -147,7 +153,13 @@ def update_strategy(strategy_id: str, patch: StrategyUpdate,
                    svc: StrategyService = Depends(get_strategy_service),
                    copy: "CopyService" = Depends(get_copy_service)) -> StrategyDocument:
     try:
-        svc.get_for_user(strategy_id, principal)  # ownership check
+        existing = svc.get_for_user(strategy_id, principal)  # ownership check
+        # Legacy documents (and unallocated copies) must be allocated on
+        # their next save — the DFA cannot gate an unallocated strategy.
+        if patch.allocation is None and existing.allocation is None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "allocation is required: set the strategy's initial capital (₹)")
         doc = svc.update(strategy_id, patch)
     except StrategyServiceError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
@@ -179,3 +191,39 @@ def delete_strategy(strategy_id: str, force_stop: bool = False,
     except Exception:  # noqa: BLE001
         pass
     return {"deleted": True, **result}
+
+
+@router.get("/{strategy_id}/funds")
+def strategy_funds(strategy_id: str,
+                   principal: Principal = Depends(get_current_user),
+                   svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """The strategy's DFA passbook (its virtual sub-account), read from the
+    runtime file the session maintains. Owner-only."""
+    import json
+    from app.core.config import get_settings
+
+    try:
+        doc = svc.get_for_user(strategy_id, principal)
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    path = (get_settings().strategies_dir_path() / strategy_id
+            / "dfa_state.json")
+    if not path.exists():
+        return {"strategy_id": strategy_id, "allocation": doc.allocation,
+                "state": None}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"strategy_id": strategy_id, "allocation": doc.allocation,
+                "state": None, "error": "passbook unreadable"}
+    positions = state.get("positions") or {}
+    reserved = round(sum(float(p.get("reserve", 0.0))
+                         for p in positions.values()), 2)
+    balance = float(state.get("balance", 0.0))
+    return {"strategy_id": strategy_id, "allocation": doc.allocation,
+            "state": {"balance": balance, "reserved": reserved,
+                      "available": round(balance - reserved, 2),
+                      "positions": positions,
+                      "needs_reconcile": bool(state.get("needs_reconcile")),
+                      "last_folded_date": state.get("last_folded_date")}}

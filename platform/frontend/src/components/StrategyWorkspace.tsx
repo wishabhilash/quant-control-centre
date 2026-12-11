@@ -184,6 +184,13 @@ export function StrategyWorkspace({ id }: { id?: string }) {
   const [description, setDescription] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [paramsText, setParamsText] = useState("{}");
+  // The virtual sub-account's capital (₹). Required for ordinary strategies;
+  // a followed copy starts empty and cannot arm schedules until set.
+  const [allocationText, setAllocationText] = useState("");
+  // The DFA passbook (read-only): what the strategy may still commit.
+  const [funds, setFunds] = useState<{ balance: number; reserved: number;
+    available: number; needs_reconcile: boolean;
+    last_folded_date: string | null } | null>(null);
 
   // --- editor state ---------------------------------------------------------
   const [tree, setTree] = useState<TreeNode>(() => filesToTree(STARTER_FILES));
@@ -298,6 +305,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           setDescription(doc.description ?? "");
           setEnabled(doc.enabled);
           setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
+          setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
+          void strategiesApi.funds(id).then((f) => setFunds(f.state)).catch(() => {});
           setTree({ name: "root", path: "", type: "folder", children: [] });
           setOpenTabs([]);
           setActiveTabPath(null);
@@ -331,6 +340,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
         setDescription(doc.description ?? "");
         setEnabled(doc.enabled);
         setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
+        setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
+        void strategiesApi.funds(id).then((f) => setFunds(f.state)).catch(() => {});
         setTree(filesToTree(code.files));
         setOpenTabs(first ? [first] : []);
         setActiveTabPath(first);
@@ -610,6 +621,13 @@ export function StrategyWorkspace({ id }: { id?: string }) {
         throw new Error(`Entry point "${ENTRYPOINT}" must be present in the project`);
       }
       const parameters = parseParams(paramsText);
+      // The allocation is the DFA's capital: a strategy cannot save without
+      // one (the backend enforces it too — this is the friendly error).
+      const allocation = allocationText.trim() === ""
+        ? null : Number(allocationText);
+      if (allocation === null || !isFinite(allocation) || allocation <= 0) {
+        throw new Error("Initial allocation (₹) is required — enter a positive amount");
+      }
 
       let sid = strategyId;
       if (!sid) {
@@ -618,6 +636,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           name: name.trim() || "Untitled",
           description,
           enabled,
+          allocation,
           parameters,
           files,
         });
@@ -630,6 +649,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           name: name.trim() || "Untitled",
           description,
           enabled,
+          allocation,
           configuration: { parameters },
         });
       } else {
@@ -639,6 +659,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           name: name.trim() || "Untitled",
           description,
           enabled,
+          allocation,
           configuration: { parameters },
         });
       }
@@ -1039,6 +1060,46 @@ export function StrategyWorkspace({ id }: { id?: string }) {
                   }}
                 />
               </label>
+              <label className="block text-sm">
+                <span className="text-xs text-slate-400">
+                  Initial allocation (₹) — the virtual sub-account's capital
+                </span>
+                <input
+                  className="w-full mt-1"
+                  type="number"
+                  min="1"
+                  step="1000"
+                  placeholder="e.g. 200000"
+                  value={allocationText}
+                  onChange={(e) => {
+                    setAllocationText(e.target.value);
+                    markDirty();
+                  }}
+                />
+              </label>
+              {funds && (
+                <div className="md:col-span-2 text-xs text-slate-400 border border-border rounded p-3 space-y-1">
+                  <div>
+                    Available now:{" "}
+                    <span className="mono text-slate-200">
+                      ₹{funds.available.toLocaleString()}
+                    </span>
+                    {" · "}balance ₹{funds.balance.toLocaleString()}
+                    {" · "}reserved ₹{funds.reserved.toLocaleString()}
+                    {funds.last_folded_date && (
+                      <span className="text-slate-500">
+                        {" · "}charges folded through {funds.last_folded_date}
+                      </span>
+                    )}
+                  </div>
+                  {funds.needs_reconcile && (
+                    <div className="text-amber-400">
+                      ⚠ This passbook needs reconciliation — trading is
+                      blocked until it is resolved.
+                    </div>
+                  )}
+                </div>
+              )}
               <label className="flex items-center gap-2 text-sm self-end pb-1">
                 <input
                   type="checkbox"

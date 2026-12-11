@@ -110,9 +110,10 @@ class TickFeed:
     clear error from the constructor, never a silent no-op.
     """
 
-    def __init__(self, config: Dict[str, Any], broker: str = "fyers",
+    def __init__(self, config: Dict[str, Any], broker: Optional[str] = None,
                  ack_timeout: float = DEFAULT_ACK_TIMEOUT,
                  client: Any = None, consumer: Optional[str] = None):
+        self._config = config
         self._gateway = self._resolve(config, broker)
         self.broker = self._gateway["broker"]
         self.channel = self._gateway["channel"]
@@ -140,12 +141,12 @@ class TickFeed:
 
     # --- discovery -----------------------------------------------------------
     @staticmethod
-    def _resolve(config: Dict[str, Any], broker: str) -> dict:
+    def _resolve(config: Dict[str, Any], broker: Optional[str]) -> dict:
         """Pick one enabled gateway from the runtime config's ``data`` section.
 
-        With a single gateway (v0: only Fyers) the ``broker`` arg is ignored;
-        with several it selects. No enabled feed → a clear error, so a strategy
-        never silently trades without data.
+        With a single gateway the ``broker`` arg may be omitted; with several
+        it selects (a loud error otherwise). No enabled feed → a clear error,
+        so a strategy never silently trades without data.
         """
         data = (config or {}).get("data") or {}
         gateway = data.get("gateway") or {}
@@ -153,15 +154,18 @@ class TickFeed:
             raise TickFeedError(
                 "no tick gateway in the runtime config — enable a feed for "
                 "your broker on the dashboard (Brokers tab)")
-        if broker in gateway:
+        if broker is not None and broker in gateway:
             info = gateway[broker]
-        elif len(gateway) == 1:
+        elif broker is None and len(gateway) == 1:
             broker, info = next(iter(gateway.items()))
-        else:
+        elif broker is None:
             raise TickFeedError(
                 f"several tick gateways available "
                 f"({', '.join(sorted(gateway))}) — pass which one, e.g. "
-                f"TickFeed(config, broker='fyers')")
+                f"TickFeed(config, broker='{sorted(gateway)[0]}')")
+        else:
+            raise TickFeedError(
+                f"tick gateway {broker!r} is not enabled for this account")
         for key in ("channel", "url"):
             if not info.get(key):
                 raise TickFeedError(f"tick gateway {broker!r} is missing "
@@ -386,6 +390,53 @@ class TickFeed:
                 # alive (a closed market still heartbeats — that is healthy).
                 self._note_liveness(frame)
                 last_wall = time.monotonic()
+
+    # --- one-shot quotes (stream first, REST fallback) -----------------------
+    def quote(self, symbol: str, timeout: float = 45.0,
+              max_age: float = 60.0) -> float:
+        """The live LTP for ONE instrument — the repeating pattern, once.
+
+        Ensures the symbol, waits (bounded by ``timeout``) for its next tick
+        on the stream, and returns the LTP. If the stream is unavailable or
+        no tick arrives, it falls back to the broker's REST quote API
+        (``Data(self.broker, config)`` — the broker's wire format stays in the
+        data client). Raises :class:`TickFeedError` when both fail.
+
+        The claim made by ``ensure`` OUTLIVES this call (claims are server-side
+        and ``close()`` never unsubscribes) — a strategy pricing an overnight
+        hold keeps the symbol fed for the next morning's monitor."""
+        try:
+            self.ensure([symbol])
+            deadline = time.monotonic() + timeout
+            # ``until`` is evaluated on EVERY poll cycle (~1 s), including
+            # silent ones — a plain next(stream) would block forever on a
+            # completely quiet feed (the staleness guard only fires after the
+            # first frame), so the timeout would never be honoured.
+            stream = self.stream(max_age=max_age,
+                                 until=lambda: time.monotonic() >= deadline)
+            for tick in stream:
+                instrument = tick.get("instrument") or {}
+                got = (f"{instrument.get('exchange', '')}:"
+                       f"{instrument.get('symbol', '')}")
+                if got != symbol:
+                    continue
+                ltp = tick.get("ltp")
+                if ltp is not None:
+                    return float(ltp)
+            print(f"[quant_client] no tick for {symbol} within {timeout:.0f}s — "
+                  "falling back to the REST quote")
+        except TickFeedError as exc:
+            print(f"[quant_client] tick stream unavailable ({exc}) — falling "
+                  "back to the REST quote")
+
+        from .data import Data
+        quote = Data(self.broker, self._config).quote(symbol)
+        ltp = float(quote.get("ltp") or 0.0)
+        if ltp <= 0:
+            raise TickFeedError(
+                f"no LTP for {symbol} from the tick stream or the REST quote "
+                "API — the market is closed or the data source is down")
+        return ltp
 
     # --- liveness ------------------------------------------------------------
     def _note_liveness(self, frame: dict) -> None:

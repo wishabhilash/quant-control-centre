@@ -106,12 +106,10 @@ class DhanClient(BrokerClient):
     # --- the trade surface ---------------------------------------------------
     def place_order(self, req: OrderRequest) -> OrderResult:
         # The platform symbol is the contract: the staged symbol master
-        # supplies the securityId and the segment when the caller omits them.
-        row = instruments.lookup(req.symbol) if not (
-            req.instrument_id and req.exchange_segment) else {}
-        security_id = req.instrument_id or row.get("dhan_security_id", "") \
-            or instruments.security_id(req.symbol)
-        exchange_segment = req.exchange_segment or self._segment_of(row)
+        # supplies the securityId and the exchange segment.
+        row = instruments.lookup(req.symbol)
+        security_id = instruments.security_id(req.symbol)
+        exchange_segment = self._segment_of(row)
         body = {
             "transactionType": req.side,
             "exchangeSegment": exchange_segment,
@@ -159,6 +157,15 @@ class DhanClient(BrokerClient):
             raise BrokerError(self._failed(res))
         return True
 
+    def list_orders(self) -> List[Dict[str, Any]]:
+        """Today's order book (raw rows, correlationId included) — the DFA's
+        fresh-passbook guard and the reconcile job read attribution from it."""
+        res = self._req("GET", "/orders")
+        if res.get("status") != "success":
+            raise BrokerError(self._failed(res))
+        data = res.get("data") or []
+        return data if isinstance(data, list) else []
+
     def get_order(self, order_id: str) -> Optional[Dict[str, Any]]:
         res = self._req("GET", "/orders")
         if res.get("status") != "success":
@@ -198,13 +205,11 @@ class DhanClient(BrokerClient):
         Returns the broker payload: ``totalMargin``, ``spanMargin``,
         ``exposureMargin``, ``brokerage``, ``availableBalance``, … — the
         allocator gates on ``totalMargin``, never on an estimate."""
-        row = instruments.lookup(req.symbol) if not (
-            req.instrument_id and req.exchange_segment) else {}
-        security_id = req.instrument_id or row.get("dhan_security_id", "") \
-            or instruments.security_id(req.symbol)
+        row = instruments.lookup(req.symbol)
+        security_id = instruments.security_id(req.symbol)
         body = {
             "securityId": str(security_id),
-            "exchangeSegment": req.exchange_segment or self._segment_of(row),
+            "exchangeSegment": self._segment_of(row),
             "transactionType": req.side,
             "quantity": int(req.quantity),
             "productType": req.product,
@@ -226,8 +231,8 @@ class DhanClient(BrokerClient):
         (exchange + kind: NSE + FUT → ``NSE_FNO``; MCX + COM → ``MCX_COMM``)."""
         if not row:
             raise BrokerError(
-                "no exchange_segment on the order and no staged symbol "
-                "master to derive it from — supply exchange_segment")
+                "no staged symbol master row — cannot derive the exchange "
+                "segment")
         suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO", "CUR": "CURRENCY",
                   "COM": "COMM"}.get(row.get("kind", ""), "EQ")
         return f"{row.get('exchange', 'NSE')}_{suffix}"

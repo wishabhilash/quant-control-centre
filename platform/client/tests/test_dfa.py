@@ -1,0 +1,127 @@
+"""The DFA: a strategy's virtual sub-account, offline.
+
+The passbook is a temp-dir file; the broker is a fake client whose margin
+verdict and fills are scripted. What is under test: the gate (refuse when the
+margin does not fit), the entry/exit bookkeeping (reserve, release, realized
+P&L), persistence across processes, and the no-allocation passthrough.
+"""
+import gzip
+import json
+
+import pytest
+
+from quant_client import instruments
+from quant_client.brokers import (Broker, BrokerError, OrderRequest,
+                                  PRODUCT_MARGIN, SIDE_BUY, SIDE_SELL)
+from quant_client.dfa import AllocationExceeded, FundAllocator
+
+SYMBOL = "NSE:RELIANCE26DECFUT"
+
+
+class FakeBroker:
+    """A scripted BrokerClient: margin verdict + fills, no network."""
+
+    name = "fake"
+
+    def __init__(self, margin=78500.0, fill_price=24180.0, status="TRADED"):
+        self.margin = margin
+        self.fill_price = fill_price
+        self.status = status
+        self.orders = []
+
+    def place_order(self, req):
+        from quant_client.brokers.base import OrderResult
+        self.orders.append(req)
+        return OrderResult(order_id=f"O-{len(self.orders)}", status=self.status,
+                           traded_price=self.fill_price if self.status == "TRADED" else 0.0,
+                           filled_qty=req.quantity if self.status == "TRADED" else 0)
+
+    def margin_required(self, req):
+        return {"totalMargin": self.margin}
+
+    def get_order(self, order_id): return None
+    def available_balance(self): return 1_000_000.0
+    def get_positions(self): return []
+    def modify_order_to_market(self, order_id, quantity): ...
+    def cancel_order(self, order_id): return True
+
+
+def _session(tmp_path, capital=200000.0, **broker_kw):
+    from quant_client.brokers.session import BrokerSession
+    config = {"strategy_id": "STR-005",
+              "allocation": {"capital": capital,
+                             "state_path": str(tmp_path / "dfa_state.json")}}
+    return BrokerSession(FakeBroker(**broker_kw), config)
+
+
+def _req(side=SIDE_BUY, qty=1):
+    return OrderRequest(symbol=SYMBOL, side=side, quantity=qty,
+                        product=PRODUCT_MARGIN)
+
+
+def test_enter_within_allocation_is_recorded(tmp_path):
+    b = _session(tmp_path)
+    res = b.enter(_req())
+    assert res.status == "TRADED"
+    assert b.available() == 200000.0 - 78500.0
+    state = json.loads((tmp_path / "dfa_state.json").read_text())
+    assert state["positions"][SYMBOL]["qty"] == 1
+    assert state["positions"][SYMBOL]["reserve"] == 78500.0
+    assert res.tag_id in state["seen_tags"]
+
+
+def test_enter_beyond_allocation_is_refused_loudly(tmp_path):
+    b = _session(tmp_path, capital=50000.0)   # margin 78500 > 50000
+    with pytest.raises(AllocationExceeded, match="allocation exceeded"):
+        b.enter(_req())
+    assert b.client.orders == []              # nothing reached the broker
+
+
+def test_second_entry_gated_by_the_first_reserve(tmp_path):
+    b = _session(tmp_path, capital=150000.0)  # room for exactly one 78.5k
+    b.enter(_req())
+    with pytest.raises(AllocationExceeded):
+        b.enter(_req())
+
+
+def test_exit_releases_the_reserve_and_realizes_pnl(tmp_path):
+    b = _session(tmp_path, capital=200000.0)
+    b.enter(_req())
+    b.client.fill_price = 24300.0             # +120 per unit
+    res = b.exit(_req(side=SIDE_SELL))
+    assert res.status == "TRADED"
+    assert b.available() == 200000.0 + 120.0  # reserve released, P&L folded
+    state = json.loads((tmp_path / "dfa_state.json").read_text())
+    assert SYMBOL not in state["positions"]
+
+
+def test_partial_exit_releases_proportionally(tmp_path):
+    b = _session(tmp_path, capital=400000.0)
+    b.enter(_req(qty=2))                      # reserve 78500 for 2 units
+    b.client.fill_price = 24180.0             # flat
+    b.exit(_req(side=SIDE_SELL, qty=1))
+    state = json.loads((tmp_path / "dfa_state.json").read_text())
+    assert state["positions"][SYMBOL]["qty"] == 1
+    assert state["positions"][SYMBOL]["reserve"] == 39250.0
+
+
+def test_state_persists_across_processes(tmp_path):
+    b1 = _session(tmp_path)
+    b1.enter(_req())
+    # a NEW session (another slot, another process) reads the same passbook
+    b2 = _session(tmp_path)
+    assert b2.available() == 200000.0 - 78500.0
+
+
+def test_corrupt_state_refuses_to_trade(tmp_path):
+    (tmp_path / "dfa_state.json").write_text("{not json")
+    with pytest.raises(BrokerError, match="unreadable"):
+        _session(tmp_path)
+
+
+def test_unseen_tags_reports_drift(tmp_path):
+    b = _session(tmp_path)
+    b.enter(_req())
+    tag = b.client.orders and b.dfa._state["seen_tags"][0]
+    assert b.dfa.unseen_tags([tag, "STR-005-20261211-9999"]) == \
+        ["STR-005-20261211-9999"]

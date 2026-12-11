@@ -562,6 +562,18 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   Production uses the EC2 IAM role — **never hard-code AWS credentials.**
 - **Kill switch** (`process_service.set_kill_switch`): blocks new order
   submissions via a local guard flag; it never auto-cancels broker orders.
+- **Virtual sub-accounts (the DFA)**: every strategy carries an `allocation`
+  (₹) — its slice of the shared broker account (Indian brokers have no real
+  sub-accounts). The API requires a positive allocation on create and on the
+  first save of a legacy document; followed copies are born unallocated and
+  **cannot arm schedules** until the follower allocates (reconcile skips
+  unallocated strategies). The runner injects `config["allocation"]`; the
+  quant-client broker session gates `enter` on the broker's own margin
+  verdict (`/margincalculator`) against `available = balance − reserves`,
+  refuses with `AllocationExceeded`, and releases the reserve + folds the
+  realized P&L on `exit`. The passbook is `dfa_state.json` in the strategy
+  directory (runtime file, golden rule 1); charges are folded by the daily
+  reconcile from the broker's trade history (correlationId attribution).
 - **Strategy container isolation (dual-mode, `RUNTIME_ISOLATION=process|container`)**:
   when `container`, each deploy builds a per-strategy OCI image (base image
   `python:{ver}-slim` from `deploy/container/Basefile`, requirements layered

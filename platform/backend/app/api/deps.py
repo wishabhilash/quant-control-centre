@@ -59,6 +59,14 @@ def get_broker_service() -> BrokerService:
 
 
 @lru_cache
+def get_dfa_reconcile_service():
+    from app.services.dfa_reconcile_service import DfaReconcileService
+
+    return DfaReconcileService(get_settings(), get_strategy_service(),
+                               get_broker_service())
+
+
+@lru_cache
 def get_symbol_master_service():
     from app.services.symbol_master_service import SymbolMasterService
 

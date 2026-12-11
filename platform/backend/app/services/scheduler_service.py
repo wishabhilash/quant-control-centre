@@ -43,10 +43,16 @@ class SchedulerService:
         return _ss.runner_paths(self.settings)
 
     def collect_enabled_schedules(self) -> List[dict]:
-        """Return [{strategy_id, schedule, doc}] for all enabled, enabled-strategy schedules."""
+        """Return [{strategy_id, schedule, doc}] for all enabled, enabled-strategy schedules.
+
+        An UNALLOCATED strategy is excluded: without a virtual sub-account
+        (the DFA's capital) nothing may trade — a followed copy must be
+        allocated before its schedules can arm."""
         out = []
         for doc in self.strategy_service.store.list_documents():
             if not doc.enabled:
+                continue
+            if doc.allocation is None:
                 continue
             for s in doc.schedules:
                 if s.enabled:

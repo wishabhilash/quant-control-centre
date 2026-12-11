@@ -24,6 +24,8 @@ log = get_logger("services.broker_scheduler")
 JOB_ID_FMT = "{broker}-token-{user_id}"
 #: The one daily symbol-master job (all brokers in one pass).
 SYMBOL_MASTER_JOB_ID = "symbol-master-daily"
+#: The daily DFA reconcile (fold charges, check drift).
+DFA_RECONCILE_JOB_ID = "dfa-reconcile-daily"
 
 
 def job_id(broker: str, user_id: str) -> str:
@@ -39,6 +41,13 @@ def run_token_refresh(user_id: str, broker: str = "dhan") -> None:
     from app.api.deps import get_broker_service
 
     get_broker_service().refresh_token(user_id, broker)
+
+
+def run_dfa_reconcile() -> None:
+    """The daily DFA reconcile job body (module-level for APScheduler)."""
+    from app.api.deps import get_dfa_reconcile_service
+
+    get_dfa_reconcile_service().reconcile_all()
 
 
 def run_symbol_master_refresh() -> None:
@@ -141,6 +150,26 @@ class BrokerScheduler:
         log.info("daily symbol-master download scheduled at %02d:%02d %s",
                  self.settings.symbol_master_hour,
                  self.settings.symbol_master_minute,
+                 self.settings.default_timezone)
+
+    def schedule_dfa_reconcile(self) -> None:
+        """(Re-)register the ONE daily DFA reconcile job. Idempotent."""
+        if not self.enabled:
+            log.info("broker scheduler disabled — DFA reconcile not scheduled")
+            return
+        self.start()
+        self._scheduler.add_job(
+            run_dfa_reconcile,
+            trigger="cron",
+            hour=self.settings.dfa_reconcile_hour,
+            minute=self.settings.dfa_reconcile_minute,
+            id=DFA_RECONCILE_JOB_ID,
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        log.info("daily DFA reconcile scheduled at %02d:%02d %s",
+                 self.settings.dfa_reconcile_hour,
+                 self.settings.dfa_reconcile_minute,
                  self.settings.default_timezone)
 
     def unschedule(self, user_id: str, broker: str = "dhan") -> None:

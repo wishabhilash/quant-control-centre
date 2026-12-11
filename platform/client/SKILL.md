@@ -45,7 +45,8 @@ your strategy id (the dashboard shows the provenance).
 ```python
 from quant_client import TickFeed, TickStaleError
 
-feed = TickFeed(config)                    # finds config["data"]
+feed = TickFeed(config)                    # finds config["data"] (single gateway)
+# several gateways? TickFeed(config, broker="fyers")
 feed.ensure(["NSE:SBIN-EQ", "NSE:RELIANCE26DECFUT"])
 try:
     for tick in feed.stream(max_age=10):   # raises when the feed dies
@@ -60,6 +61,9 @@ finally:
 - Claims are a registry: two strategies can share a symbol; the socket drops it
   only when the last claim goes. Use the context manager or `unsubscribe` so
   your claims die with the run.
+- `feed.quote(symbol, timeout=45)` is the one-shot LTP: it ensures the
+  symbol, waits for its tick (bounded), then falls back to the broker's REST
+  quote API — the whole pattern, once. Loud when both fail.
 
 ## 3. Trading — `Broker`
 
@@ -86,9 +90,12 @@ m = b.margin(OrderRequest(symbol="NSE:RELIANCE26DECFUT", side=SIDE_BUY,
                           quantity=1, product=PRODUCT_MARGIN))
 print(m["totalMargin"], m["spanMargin"], m["exposureMargin"])
 
-# enter: an exposure-increasing order
+# enter: an exposure-increasing order. By default the session WAITS for the
+# terminal state (polling with backoff) and books the actual fill — partial
+# fills included. fallback_to_market converts a resting remainder to MARKET.
 res = b.enter(OrderRequest(symbol="NSE:RELIANCE26DECFUT", side=SIDE_BUY,
-                           quantity=1, product=PRODUCT_MARGIN))
+                           quantity=1, product=PRODUCT_MARGIN),
+              wait=True, timeout=30, fallback_to_market=True)
 print(res.order_id, res.status, res.filled_qty, res.traded_price)
 print(res.tag_id)   # the attribution id the platform stamped (read-only)
 
@@ -99,6 +106,9 @@ b.exit(OrderRequest(symbol="NSE:RELIANCE26DECFUT", side=SIDE_SELL,
 
 - `enter` = exposure-increasing (the allocator gates it on margin).
 - `exit` = closing (the reserve is already held; it is released on fill).
+- `wait=True` (default) polls the order to a terminal state — the DFA books
+  the real fill, not just an instantly-traded order. `wait=False` returns the
+  placement status immediately (fire-and-forget).
 - Every order is stamped with a unique `correlationId`
   (`STR-005-20261211-0001`) — the platform's attribution key. You never
   supply or manage it.
@@ -115,9 +125,37 @@ b.exit(OrderRequest(symbol="NSE:RELIANCE26DECFUT", side=SIDE_SELL,
 | `price` | LIMIT price (required for LIMIT) |
 | `product` | `PRODUCT_CNC` / `PRODUCT_INTRADAY` / `PRODUCT_MARGIN` |
 | `validity` | `DAY` (default) / `IOC` |
-| `instrument_id`, `exchange_segment` | optional overrides — leave empty |
+| — | (no broker ids: the clients translate `symbol` themselves) |
 
-## 4. Errors — loud by design
+## 4. The virtual sub-account (DFA)
+
+Every strategy carries an **allocation** (₹) — its own slice of the broker
+account, set in the Configuration tab. The platform injects it as
+`config["allocation"]`; the broker session enforces it automatically:
+
+- `b.enter(...)` is **gated**: the broker's margin verdict for the order must
+  fit `b.available()` (allocation − open reserves). A breach raises
+  `AllocationExceeded` — the order never reaches the broker.
+- `b.exit(...)` is **not gated**: the reserve is already held; on fill it is
+  released and the realized P&L folded into the passbook.
+- The passbook (`dfa_state.json`, a runtime file in your strategy directory)
+  persists across runs — a later slot sees the earlier slot's positions.
+- `b.available()` returns what you may still commit; size your orders with it.
+
+```python
+from quant_client import AllocationExceeded
+
+try:
+    b.enter(req)
+except AllocationExceeded as exc:
+    print("not enough allocation:", exc)   # carries the numbers
+```
+
+Without an allocation the session is a plain broker client (no gate) — but
+the platform refuses to arm schedules for an unallocated strategy, so in
+practice every running strategy has one.
+
+## 5. Errors — loud by design
 
 | error | meaning | what to do |
 |---|---|---|
@@ -128,7 +166,52 @@ b.exit(OrderRequest(symbol="NSE:RELIANCE26DECFUT", side=SIDE_SELL,
 Never wrap these in a bare `except: pass`. A strategy that cannot see the
 market or the broker must fail visibly.
 
-## 5. Scheduling and runs
+## 6. Market data — `Data`
+
+History and quotes come from the broker's own data API, behind one interface
+(the data broker need not be the order broker — BTST reads Fyers history and
+trades on Dhan):
+
+```python
+from quant_client import Data
+
+data = Data("fyers", config)          # loud: unknown / not connected
+candles = data.history("NSE:SBIN-EQ", "5", "2026-12-01", "2026-12-11")
+# -> [[ts_epoch, open, high, low, close, volume], ...]
+q = data.quote("NSE:SBIN-EQ")         # -> {"symbol", "ltp", "raw"}
+```
+
+- Candles are plain lists (no pandas in the lib — convert in the strategy).
+- `history()` paginates internally (brokers cap per-request ranges) — ask for
+  the whole range, get the whole range.
+- Symbols are platform notation; each client translates (Dhan resolves the
+  securityId from the staged master).
+- A failed call raises `DataError` with the broker's real message — never an
+  empty frame that looks like "no data".
+- `instruments.futures_contract("RELIANCE")` resolves a base underlying to
+  its nearest active futures contract (rollover-aware) — `futures_contracts([...])`
+  for a universe.
+
+## 7. Strategy state — `StateStore`
+
+Keep your own logic state (the active trade, today's candidates) in a runtime
+file — never in S3, never a database:
+
+```python
+from quant_client import StateStore
+
+state = StateStore("trade_state.json")
+data = state.load({"active_trade": None})   # default when absent
+data["active_trade"] = {...}
+state.save(data)                            # atomic (temp + replace)
+universe = state.load_json("underlying_universe.json", [])
+```
+
+The file lives next to the runtime config (the strategy's own directory); it
+survives deploys and is visible in the dashboard's runtime files. The DFA
+passbook (`dfa_state.json`) is separate and platform-managed — never write it.
+
+## 8. Scheduling and runs
 
 - Schedules are cron expressions (5- or 6-field, timezone per schedule,
   default `Asia/Kolkata`). The schedule's `command` becomes `main.py` args:
@@ -138,7 +221,7 @@ market or the broker must fail visibly.
 - The kill switch (`config["kill_switch"]`) blocks new orders; check it before
   entering.
 
-## 6. A complete example (BTST-shaped)
+## 9. A complete example (BTST-shaped)
 
 ```python
 def run(config):
@@ -166,10 +249,11 @@ def run(config):
         print("exited:", res.order_id, res.status)
 ```
 
-## 7. Checklist before deploying
+## 10. Checklist before deploying
 
 - [ ] `main.py` calls `run(load_config())` under `__main__`.
 - [ ] Symbols are Fyers notation; no broker ids anywhere.
 - [ ] No tokens, no direct broker calls, no sockets.
 - [ ] Stale-feed and broker errors are allowed to surface.
 - [ ] The strategy works with `DRY_RUN`-style parameters before real money.
+- [ ] The allocation is set (Configuration tab) — schedules cannot arm without it.

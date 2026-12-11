@@ -49,7 +49,8 @@ MIN_ROWS = 100
 #: brokers' identities side by side (fyers symbol = platform notation).
 QUANT_COLUMNS = ["symbol", "exchange", "segment", "kind", "underlying",
                  "expiry", "strike", "option_type", "lot_size", "tick_size",
-                 "name", "fytoken", "dhan_security_id", "dhan_trading_symbol"]
+                 "name", "fytoken", "dhan_security_id", "dhan_trading_symbol",
+                 "dhan_instrument"]
 
 #: Dhan's instrument names → the normalized kind.
 DHAN_KINDS = {"EQUITY": "EQ", "FUTSTK": "FUT", "FUTIDX": "FUT",
@@ -404,4 +405,7 @@ class SymbolMasterService:
             "fytoken": fy("Fytoken"),
             "dhan_security_id": dh("SEM_SMST_SECURITY_ID"),
             "dhan_trading_symbol": dh("SEM_TRADING_SYMBOL"),
+            # Dhan's own instrument name (EQUITY / FUTSTK / FUTIDX / OPTSTK…)
+            # — the charts/marketfeed APIs need it verbatim
+            "dhan_instrument": dh("SEM_INSTRUMENT_NAME"),
         }

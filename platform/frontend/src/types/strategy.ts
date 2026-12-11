@@ -35,6 +35,9 @@ export interface StrategyDocument {
   /** Copy trading: the leader opts in; a follower's copy carries copied_from. */
   copy_trading?: boolean;
   copied_from?: CopiedFrom | null;
+  /** The virtual sub-account's capital (₹). Required for ordinary
+   *  strategies; a followed copy starts unallocated (schedules can't arm). */
+  allocation?: number | null;
   code: CodeBlock;
   configuration: Configuration;
   schedules: Schedule[];
@@ -115,6 +118,8 @@ export interface CreateStrategyInput {
   name: string;
   description?: string;
   enabled?: boolean;
+  /** The virtual sub-account's capital (₹) — required by the backend. */
+  allocation?: number;
   parameters?: Record<string, unknown>;
   files?: Record<string, string>;
 }
