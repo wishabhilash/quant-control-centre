@@ -1,10 +1,10 @@
-"""Per-strategy OCI images: build on deploy, run at launch (docker/podman).
+"""Per-strategy OCI images: build on deploy, run at launch (docker).
 
 Dual-mode isolation (``RUNTIME_ISOLATION=process|container``): the runner
 stays the only trusted orchestrator either way — it simply launches the
 strategy inside a container instead of a host venv process when container
-isolation is enabled. The container runtime differs by environment (docker
-locally, podman on EC2) and is auto-detected with an env override.
+isolation is enabled. The container runtime is **docker** (the only
+supported runtime; ``CONTAINER_RUNTIME`` may override the binary path).
 
 The trust boundary this enforces (the whole point):
 - the strategy's filesystem is the container layer + its own mounted
@@ -55,19 +55,16 @@ class ContainerService:
     # --- runtime detection ---------------------------------------------------
     def runtime_binary(self) -> Optional[str]:
         """The container binary: CONTAINER_RUNTIME override (env OR settings),
-        else podman (the EC2 runtime), else docker (local). Cached per
-        process; the env override is read at poll time so tests (and ops)
-        can flip it without a restart."""
+        else docker. Cached per process; the env override is read at poll
+        time so tests (and ops) can flip it without a restart."""
         if self._runtime_checked:
             return self._runtime
         override = self.settings.container_runtime or os.environ.get(
             "CONTAINER_RUNTIME")
-        self._runtime = (override
-                         or shutil.which("podman")
-                         or shutil.which("docker"))
+        self._runtime = override or shutil.which("docker")
         self._runtime_checked = True
         if self._runtime is None:
-            log.warning("no container runtime found (docker/podman) — "
+            log.warning("no container runtime found (docker) — "
                         "container isolation unavailable")
         return self._runtime
 
@@ -84,19 +81,11 @@ class ContainerService:
         return Path(__file__).resolve().parents[2] / "deploy" / "container" / "Basefile"
 
     def image_ref(self, tag: str) -> str:
-        """Fully-qualify a LOCAL image reference for the detected runtime.
+        """The image reference used for inspect/run.
 
-        Podman resolves short names (``quant-strategy:abc``) against remote
-        registries — and fails outright when no unqualified-search registries
-        are configured — while docker treats them as local images. Images
-        this service builds are tagged with the short name, which podman
-        stores as ``localhost/<tag>``: qualify it so inspect/run always hit
-        the local store. References that already carry a registry host
-        (contain a slash before the first colon) pass through unchanged.
-        """
-        binary = self.runtime_binary()
-        if binary and "podman" in binary and "/" not in tag.split(":", 1)[0]:
-            return f"localhost/{tag}"
+        Docker treats short tags as local images, so the tag passes through
+        unchanged. (Kept as a method so the reference policy lives in one
+        place if a runtime ever needs qualification.)"""
         return tag
 
     def image_exists(self, tag: str) -> bool:
@@ -104,8 +93,7 @@ class ContainerService:
         if binary is None:
             return False
         try:
-            # `inspect` is the one existence check both runtimes support
-            # (docker has no `image exists`; podman does).
+            # `inspect` is the existence check (docker has no `image exists`).
             proc = subprocess.run([binary, "inspect", self.image_ref(tag)],
                                   capture_output=True, timeout=30)
             return proc.returncode == 0
@@ -221,19 +209,15 @@ class ContainerService:
         - Redis as a CONTAINER (local dev): ``CONTAINER_NETWORK`` puts the
           strategy container on Redis's network and ``CONTAINER_HOST_ALIAS``
           names it (e.g. ``redis``) — container-to-container, no magic.
-        - Redis on the HOST (EC2, podman): the runtime's magic name —
-          ``host.docker.internal`` (docker) / ``host.containers.internal``
-          (podman, auto-added)."""
+        - Redis on the HOST (EC2): docker's magic name
+          ``host.docker.internal`` (mapped to the bridge gateway below)."""
         if self.settings.container_host_alias:
             return self.settings.container_host_alias
-        binary = self.runtime_binary() or ""
-        return "host.containers.internal" if "podman" in binary \
-            else "host.docker.internal"
+        return "host.docker.internal"
 
     # --- image lifecycle ------------------------------------------------------
     def list_strategy_images(self, strategy_id: str) -> List[str]:
-        """All images for one strategy, newest first (hash-tagged per deploy).
-        Both runtimes support ``--filter reference=`` and ``--format``."""
+        """All images for one strategy, newest first (hash-tagged per deploy)."""
         binary = self.runtime_binary()
         if binary is None:
             return []
@@ -298,11 +282,10 @@ class ContainerService:
             # the gateway by container name (the rewritten URL), and the
             # outbound NAT to brokers still applies on user-defined bridges.
             cmd += ["--network", self.settings.container_network]
-        elif "podman" not in binary:
-            # docker does not resolve host.docker.internal by default (podman
-            # auto-adds host.containers.internal) — map it to the default
-            # bridge gateway so the strategy can reach the host tick bus.
-            # The bus binds 127.0.0.1 AND the gateway address (172.17.0.1).
+        else:
+            # docker does not resolve host.docker.internal by default — map
+            # it to the default bridge gateway so the strategy can reach the
+            # host tick bus (which binds 127.0.0.1 AND the gateway address).
             cmd += ["--add-host", "host.docker.internal:host-gateway"]
         cmd += ["-v", f"{workspace}:/workspace",
                "-v", f"{runtime_config_host_path}:"
@@ -313,11 +296,10 @@ class ContainerService:
                "--cpus", self.settings.container_cpus,
                "--pids-limit", str(self.settings.container_pids_limit),
                "-w", "/workspace"]
-        # docker (rootful, local) writes mounted files as container root —
-        # pin the invoking user so strategy.log and runtime files stay
-        # writable by the service account. Rootless podman maps automatically.
-        if binary.endswith("docker"):
-            cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        # docker (rootful) writes mounted files as container root — pin the
+        # invoking user so strategy.log and runtime files stay writable by
+        # the service account.
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
         cmd += [self.image_ref(image), "python", "main.py", *args]
         return cmd
 

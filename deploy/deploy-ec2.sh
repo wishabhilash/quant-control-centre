@@ -80,9 +80,9 @@ run() {
 [ -f "$FRONTEND_TGZ" ] || die "missing $FRONTEND_TGZ"
 
 # --- 1. bootstrap the host (idempotent) ------------------------------------
-# The service user gets its OWN home (/var/lib/quant), not $APP_DIR: rootless
-# podman stores its graph under $HOME/.local/share/containers, and a root-
-# owned home breaks it with "mkdir .local: permission denied" (exit 125).
+# The service user gets its OWN home (/var/lib/quant), not $APP_DIR — a
+# root-owned home breaks anything the service writes under $HOME (pip caches,
+# tool state) with "permission denied".
 SERVICE_HOME="${SERVICE_HOME:-/var/lib/quant}"
 log "ensuring the service user '$SERVICE_USER'"
 if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
@@ -109,11 +109,9 @@ run install -d -m 755 "$APP_DIR" "$APP_DIR/platform" "$BACKEND_DIR" "$FRONTEND_D
 # would walk thousands of files for nothing.
 run chown -R "$SERVICE_USER:$SERVICE_GROUP" "$RUNTIME_DIR" || log "WARNING: could not chown $RUNTIME_DIR"
 
-# Container isolation runtime: DOCKER (rootful daemon). The strategy-isolation
-# layer auto-detects docker and pins container processes to the service uid
-# with --user (spec §6). Rootless podman was tried and is not viable from a
-# systemd system service on Ubuntu 24.04 (user-session machinery a User= unit
-# doesn't have — every invocation died with a silent exit 125).
+# Container isolation runtime: DOCKER (rootful daemon) — the only supported
+# runtime. The strategy-isolation layer pins container processes to the
+# service uid with --user (spec §6).
 if ! command -v docker >/dev/null 2>&1; then
   log "installing docker (container isolation runtime)"
   run dnf install -y docker || run apt-get install -y docker.io || \
@@ -331,13 +329,9 @@ run rsync -a --delete "$STAGE/frontend/" "$FRONTEND_DIR/dist/"
 RENDERED="$(mktemp)"
 sed -e "s#${UNIT_ROOT_DEFAULT}#${APP_DIR}#g" -e "s#^EnvironmentFile=.*#EnvironmentFile=-${ENV_FILE}#" \
   "$UNIT_TEMPLATE" > "$RENDERED"
-# The service home holds rootless podman's graph — it must be in the unit's
-# ReadWritePaths (ProtectSystem=strict makes everything else read-only).
+# The service home must be in the unit's ReadWritePaths (ProtectSystem=strict
+# makes everything else read-only).
 sed -i "s#^ReadWritePaths=.*#& ${SERVICE_HOME}#" "$RENDERED"
-# XDG_RUNTIME_DIR (rootless podman's RunRoot base) must point at the service
-# user's own runtime dir — /run/user/<uid>, created by loginctl enable-linger.
-SERVICE_UID="$(id -u "$SERVICE_USER")"
-sed -i "s#^Environment=XDG_RUNTIME_DIR=.*#Environment=XDG_RUNTIME_DIR=/run/user/${SERVICE_UID}#" "$RENDERED"
 if [ "$DRY_RUN" = "1" ]; then
   log "[dry-run] would write the systemd unit to $UNIT_PATH"
 elif cmp -s "$RENDERED" "$UNIT_PATH"; then

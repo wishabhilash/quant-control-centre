@@ -196,7 +196,7 @@ def run_now(strategy_id: str, body: dict | None = None,
     # (the in-process scheduler runs inside the service's own environment).
     # The pyenv shims are PREPENDED (the runner may resolve interpreters via
     # them) — PATH is NOT replaced: scrubbing it would hide the container
-    # runtime binary from the runner's detection (docker/podman), silently
+    # runtime binary from the runner's detection (docker), silently
     # downgrading container-isolated runs to process mode.
     env = dict(os.environ)
     env.update({

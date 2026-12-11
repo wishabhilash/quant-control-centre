@@ -36,6 +36,12 @@ class DhanClient(BrokerClient):
         # transport: injectable for offline tests; the real one is requests.
         self._transport = transport or self._requests_transport
 
+    @classmethod
+    def from_config(cls, section: Dict[str, Any]) -> "DhanClient":
+        """Build from the runtime config's ``brokers.dhan`` section."""
+        return cls(client_id=str(section.get("client_id", "")),
+                   access_token=str(section.get("access_token", "")))
+
     # --- transport -----------------------------------------------------------
     @staticmethod
     def _requests_transport(method: str, url: str, headers: Dict[str, str],
@@ -119,6 +125,10 @@ class DhanClient(BrokerClient):
             "afterMarketOrder": False,
             "amoFlag": "NO",
         }
+        if req.tag:
+            # the session's correlationId: the attribution key the DFA and
+            # the reconcile job join fills back to this strategy
+            body["correlationId"] = req.tag
         res = self._req("POST", "/orders", body)
         if res.get("status") != "success":
             raise BrokerError(self._failed(res))
@@ -181,6 +191,34 @@ class DhanClient(BrokerClient):
             raise BrokerError(self._failed(res))
         data = res.get("data") or []
         return data if isinstance(data, list) else []
+
+    def margin_required(self, req: OrderRequest) -> Dict[str, Any]:
+        """Dhan's own margin for this exact order (``/margincalculator``).
+
+        Returns the broker payload: ``totalMargin``, ``spanMargin``,
+        ``exposureMargin``, ``brokerage``, ``availableBalance``, … — the
+        allocator gates on ``totalMargin``, never on an estimate."""
+        row = instruments.lookup(req.symbol) if not (
+            req.instrument_id and req.exchange_segment) else {}
+        security_id = req.instrument_id or row.get("dhan_security_id", "") \
+            or instruments.security_id(req.symbol)
+        body = {
+            "securityId": str(security_id),
+            "exchangeSegment": req.exchange_segment or self._segment_of(row),
+            "transactionType": req.side,
+            "quantity": int(req.quantity),
+            "productType": req.product,
+            "price": float(req.price) if req.order_type == ORDER_TYPE_LIMIT
+                     else 0.0,
+            "triggerPrice": 0.0,
+        }
+        res = self._req("POST", "/margincalculator", body)
+        if res.get("status") != "success":
+            raise BrokerError(self._failed(res))
+        data = res.get("data") or {}
+        if not isinstance(data, dict):
+            raise BrokerError(f"unexpected margin payload: {data!r}")
+        return data
 
     @staticmethod
     def _segment_of(row: Dict[str, str]) -> str:

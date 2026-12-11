@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-client"
-version = "0.6.0"
+version = "0.7.1"
 description = "Strategy-side client for the Quant Strategy Control Centre (tick-data gateway)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "LicenseRef-Proprietary"
 authors = [{ name = "Quant Strategy Control Centre" }]
-dependencies = ["redis>=5.0"]
+dependencies = ["redis>=5.0", "requests>=2.31"]
 classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

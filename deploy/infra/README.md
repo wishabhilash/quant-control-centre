@@ -12,9 +12,9 @@ the platform itself (AGENTS.md §12 — `deploy-ec2.sh` is self-bootstrapping).
 | **Security group** | 80 (ACME), 443 (dashboard), 22 (SSH, restricted by `allowed_ssh_cidrs`). |
 | **EC2 (t4g.small)** | Ubuntu 24.04 **ARM (Graviton)** — broker SDKs + the scientific stack all publish aarch64 wheels (verified 2026-11), and Graviton runs ~12–15% cheaper per hour. IMDSv2 required, root volume + dedicated encrypted data volume mounted at `/var/lib/quant-control-centre/strategies` (`STRATEGIES_DIR`). SSH user is `ubuntu`. |
 | **Elastic IP** | Reuses an existing one via `var.existing_eip_ip` (default example: the running instance's `3.111.97.21`) or allocates a new one. Reusing keeps the nip.io hostname and the GitHub `EC2_HOST` secret stable across rebuilds. |
-| **Podman** (userdata) | From the Ubuntu repos. Quadlet manages both infra containers as systemd units; the deploy's strategy-isolation step detects it and wires the rootless mappings (§6). |
-| **Redis** (userdata) | Rootful podman container (`quant-tick-bus.service`, Quadlet unit) on **host networking** with `--bind 127.0.0.1`, `--save ""`, `--appendonly no` — the transient tick bus of §11, reachable only from the box itself. |
-| **Caddy** (userdata) | Rootful podman container (`quant-caddy.service`, Quadlet unit) on **host networking**: binds 80/443 directly, proxies to `127.0.0.1:8000`, auto-provisions the Let's Encrypt cert. Cert state persists in `/var/lib/quant-caddy` — restarts never re-issue. |
+| **Docker** (userdata) | From the Ubuntu repos. Both infra containers run as systemd units; the deploy's strategy-isolation step uses the same docker daemon (§6). |
+| **Redis** (userdata) | Rootful docker container (`quant-tick-bus.service`, systemd unit) on **host networking** with `--bind 127.0.0.1`, `--save ""`, `--appendonly no` — the transient tick bus of §11, reachable only from the box itself. |
+| **Caddy** (userdata) | Rootful docker container (`quant-caddy.service`, systemd unit) on **host networking**: binds 80/443 directly, proxies to `127.0.0.1:8000`, auto-provisions the Let's Encrypt cert. Cert state persists in `/var/lib/quant-caddy` — restarts never re-issue. |
 
 The **Caddyfile hostname is templated from the Elastic IP**
 (`<eip>.nip.io`), so a rebuilt instance always advertises its own address —

@@ -61,9 +61,9 @@ Environment=STRATEGIES_DIR=/var/lib/quant-control-centre/strategies
 # (the backend's own job store under runtime/). The scheduled runner inherits
 # this unit's environment, so it needs no separate cron env.
 Environment=SCHEDULER_DRY_RUN=false
-# Strategy isolation: container mode, docker runtime (§6). Rootless podman was
-# evaluated and is not viable from a systemd system service on Ubuntu 24.04 —
-# see deploy-ec2.sh. Docker auto-detect works too; explicit is deliberate.
+# Strategy isolation: container mode, docker runtime (§6). Docker is the
+# only supported runtime (rootful daemon; the service reaches it through the
+# docker socket and pins container processes to its own uid via --user).
 Environment=RUNTIME_ISOLATION=container
 Environment=CONTAINER_RUNTIME=docker
 
@@ -77,24 +77,17 @@ Environment=LOG_LEVEL=INFO
 # shell's PATH. The deploy script rewrites the install-root part of this line.
 Environment=PATH=/opt/pyenv/shims:/opt/quant-control-centre/platform/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYENV_ROOT=/opt/pyenv
-# Rootless podman's RunRoot must NOT live under /tmp (PrivateTmp makes the
-# service's /tmp unusable for it — "RunRoot ... not writable"). With linger
-# enabled, /run/user/<uid> exists and belongs to the service user; the deploy
-# script rewrites the uid to the service user's actual uid.
-Environment=XDG_RUNTIME_DIR=/run/user/999
 # Python version used for the per-strategy venvs. Broker SDKs (fyers-apiv3,
 # dhanhq) pin dependencies whose wheels only exist for the older versions —
 # on 3.14 pip would build aiohttp from source (slow, often failing).
 Environment=DEFAULT_PYTHON_VERSION=3.12
 
-# Hardening (trading platform), with one deliberate exception:
-# NoNewPrivileges is NOT set — rootless podman (strategy image builds and
-# runs) needs the setuid newuidmap/newgidmap helpers to write the container's
-# uid_map; NNP strips setuid and every podman invocation fails with exit 125.
+# Hardening (trading platform). Docker is a rootful daemon reached over its
+# unix socket, so no setuid helpers are involved — NoNewPrivileges is safe.
+NoNewPrivileges=true
 ProtectSystem=strict
-# The service home (/var/lib/quant) holds rootless podman's graph
-# ($HOME/.local/share/containers) — deploy-ec2.sh rewrites this line to the
-# configured SERVICE_HOME.
+# The service home (/var/lib/quant) stays writable (deploy-ec2.sh rewrites
+# this line to the configured SERVICE_HOME).
 ReadWritePaths=/var/lib/quant-control-centre /opt/quant-control-centre/runtime /var/lib/quant
 PrivateTmp=true
 

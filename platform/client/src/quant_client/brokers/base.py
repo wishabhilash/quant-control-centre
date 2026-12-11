@@ -48,6 +48,8 @@ class OrderRequest:
     price: float = 0.0             # LIMIT price (ignored for MARKET)
     product: str = PRODUCT_MARGIN
     validity: str = VALIDITY_DAY
+    tag: str = ""                  # correlationId — stamped by the Broker
+                                   # session, never by the strategy
 
     def __post_init__(self) -> None:
         if self.side not in (SIDE_BUY, SIDE_SELL):
@@ -72,6 +74,7 @@ class OrderResult:
     status: str
     traded_price: float = 0.0
     filled_qty: int = 0
+    tag_id: str = ""               # the correlationId the session stamped
     raw: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -113,6 +116,16 @@ class BrokerClient(ABC):
     def get_positions(self) -> List[Dict[str, Any]]:
         """The account's open positions (raw broker records) — the copy
         agent's drift checks read from here."""
+
+    def margin_required(self, req: OrderRequest) -> Dict[str, Any]:
+        """The broker's own margin verdict for one prospective order.
+
+        Returns the broker's raw margin payload (``totalMargin`` and its
+        breakdown). The default is LOUD: a broker without a margin API must
+        not silently pretend an order is free."""
+        raise BrokerError(
+            f"{self.name}: no margin API — the allocator cannot price this "
+            "order")
 
     # --- shared helpers ------------------------------------------------------
     @staticmethod

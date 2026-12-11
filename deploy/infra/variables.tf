@@ -52,13 +52,13 @@ variable "strategies_volume_size" {
 }
 
 variable "caddy_image" {
-  description = "Caddy container image (podman, Quadlet-managed). Pin the tag — never use :latest on a host serving TLS."
+  description = "Caddy container image (docker, systemd-managed). Pin the tag — never use :latest on a host serving TLS."
   type        = string
   default     = "docker.io/library/caddy:2.8.4"
 }
 
 variable "redis_image" {
-  description = "Redis container image for the tick bus (podman, Quadlet-managed)."
+  description = "Redis container image for the tick bus (docker, systemd-managed)."
   type        = string
   default     = "docker.io/library/redis:8-alpine"
 }

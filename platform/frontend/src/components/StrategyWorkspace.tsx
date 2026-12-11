@@ -91,6 +91,16 @@ export const STARTER_FILES: Record<string, string> = {
     "    #   feed.ensure([\"NSE:SBIN-EQ\"])          # subscribe (add-only, idempotent)\n" +
     "    #   for tick in feed.stream(max_age=10):   # raises on a stale/dead feed\n" +
     "    #       print(tick[\"instrument\"][\"symbol\"], tick[\"ltp\"])\n" +
+    "    #\n" +
+    "    # Trade through the platform's broker session (enter / exit / margin).\n" +
+    "    # The order's attribution tag is stamped automatically from\n" +
+    "    # config[\"strategy_id\"] — you never supply it:\n" +
+    "    #\n" +
+    "    #   from quant_client import Broker\n" +
+    "    #   from quant_client.brokers import OrderRequest, SIDE_BUY\n" +
+    "    #   b = Broker(\"dhan\", config)\n" +
+    "    #   b.margin(OrderRequest(symbol=\"NSE:RELIANCE26DECFUT\", side=SIDE_BUY, quantity=1))\n" +
+    "    #   b.enter(OrderRequest(symbol=\"NSE:RELIANCE26DECFUT\", side=SIDE_BUY, quantity=1))\n" +
     "\n" +
     "\n" +
     "def load_config():\n" +
@@ -101,6 +111,12 @@ export const STARTER_FILES: Record<string, string> = {
     "        with open(rc) as f:\n" +
     "            runtime = json.load(f)\n" +
     '        config = runtime.get("configuration", {}).get("parameters", {})\n' +
+    "        # The strategy's own id — injected by the platform on every launch.\n" +
+    "        # quant_client uses it for tick claims and order attribution (the\n" +
+    "        # tag ids on every order), so Broker('dhan', config) needs no extra\n" +
+    "        # wiring from you.\n" +
+    '        if runtime.get("strategy_id"):\n' +
+    '            config["strategy_id"] = runtime["strategy_id"]\n' +
     "        # Broker connections (Brokers tab): access tokens are regenerated daily\n" +
     '        # by the platform, so never hard-code one — always read it from here.\n' +
     '        brokers = runtime.get("brokers", {})\n' +

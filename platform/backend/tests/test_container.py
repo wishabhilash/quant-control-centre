@@ -1,4 +1,4 @@
-"""Strategy containerisation tests (docker locally, podman on EC2).
+"""Strategy containerisation tests (docker).
 
 The container toolchain is never executed — every subprocess call is
 recorded by a fake, so these tests assert the COMMAND CONTRACTS: what gets
@@ -55,12 +55,12 @@ def container_service(settings, monkeypatch):
 
 # --- runtime detection --------------------------------------------------------
 def test_runtime_detection_prefers_the_env_override(settings, monkeypatch):
-    monkeypatch.setenv("CONTAINER_RUNTIME", "podman")
+    monkeypatch.setenv("CONTAINER_RUNTIME", "/usr/local/bin/docker")
     svc = ContainerService(settings.model_copy(update={"container_runtime": None}))
-    assert svc.runtime_binary() == "podman"
+    assert svc.runtime_binary() == "/usr/local/bin/docker"
 
 
-def test_runtime_detection_falls_through_podman_to_docker(settings, monkeypatch):
+def test_runtime_detection_finds_docker(settings, monkeypatch):
     monkeypatch.delenv("CONTAINER_RUNTIME", raising=False)
     svc = ContainerService(settings.model_copy(update={"container_runtime": None}))
     monkeypatch.setattr("app.services.container_service.shutil.which",
@@ -412,7 +412,7 @@ def test_stop_targets_the_container_by_name(strategy_service, settings,
     class FakeCS:
         def stop_command(self, name, grace_seconds=10):
             stops.append((name, grace_seconds))
-            return ["podman", "stop", "-t", str(grace_seconds), name]
+            return ["docker", "stop", "-t", str(grace_seconds), name]
 
     svc = ProcessService(settings, strategy_service,
                          container_service=FakeCS())

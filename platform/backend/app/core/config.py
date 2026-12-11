@@ -139,11 +139,11 @@ class Settings(BaseSettings):
     client_package_dir: Optional[Path] = Field(default=None, alias="CLIENT_PACKAGE_DIR")
 
     # Strategy runtime isolation: "process" (per-strategy venv on the host,
-    # today's model) or "container" (per-deploy image, run via docker/podman).
+    # today's model) or "container" (per-deploy image, run via docker).
     # Dual-mode by design: the runner falls back to process mode when the
     # image or the container runtime is unavailable.
     runtime_isolation: str = Field(default="process", alias="RUNTIME_ISOLATION")
-    # Container binary override; auto-detected (podman → docker) when unset.
+    # Container binary override; docker is auto-detected when unset.
     container_runtime: Optional[str] = Field(default=None, alias="CONTAINER_RUNTIME")
     container_memory: str = Field(default="512m", alias="CONTAINER_MEMORY")
     container_cpus: str = Field(default="1", alias="CONTAINER_CPUS")

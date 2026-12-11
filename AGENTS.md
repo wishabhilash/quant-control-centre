@@ -566,8 +566,8 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   when `container`, each deploy builds a per-strategy OCI image (base image
   `python:{ver}-slim` from `deploy/container/Basefile`, requirements layered
   before the project, smoke-tested by importing the entry point INSIDE the
-  image) and the runner launches it via docker/podman (auto-detected; podman
-  rootless on EC2 with subuid/subgid entries ensured by the deploy). The
+  image) and the runner launches it via **docker** (the only supported
+  runtime; `CONTAINER_RUNTIME` may point at a specific binary). The
   container gets ONLY: its own strategy directory (RW), the runtime config
   (RO), a curated env (`QUANT_RUNTIME_CONFIG` — the backend's systemd secrets
   no longer inherit into strategy processes), the default bridge network (no
@@ -575,8 +575,7 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   precondition missing (no runtime, no image) falls back to process mode —
   a run is never blocked on the toolchain. Halts/timeouts stop containers
   **by name** (`<runtime> stop -t <grace>`); the pid-based kill remains the
-  hard fallback. On EC2 the deploy installs podman and the rootless
-  mappings (`/etc/subuid`, `/etc/subgid`); locally docker works unchanged.
+  hard fallback. Docker must be installed and running on the host.
 
 ---
 
@@ -831,7 +830,7 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
 | `SECRETS_PREFIX` | `quant-control-centre/brokers` | SSM **Parameter Store** path prefix holding broker credentials (Dhan/Fyers TOTP keys / PINs / client ids) as `SecureString` — free; the IAM role needs put/get/delete on it |
 | `BROKER_TOKEN_HOUR` / `BROKER_CONNECT_ATTEMPTS` / `BROKER_SCHEDULER_ENABLED` | `8` / `3` / `true` | Dhan & Fyers token refresh at 08:00 IST; TOTP retries per attempt; the in-process APScheduler |
 | `REDIS_URL` | `redis://localhost:6379/0` | localhost pub/sub the tick feeds publish to (transient bus — no persistence, no history; nothing else in the platform uses Redis) |
-| `RUNTIME_ISOLATION` / `CONTAINER_RUNTIME` | `process` / unset | `container` = strategies run in per-deploy OCI images (podman auto-installed rootless on EC2; docker locally). Every precondition missing falls back to `process` — never blocks a run |
+| `RUNTIME_ISOLATION` / `CONTAINER_RUNTIME` | `process` / unset | `container` = strategies run in per-deploy OCI images (docker only; `CONTAINER_RUNTIME` overrides the binary). Every precondition missing falls back to `process` — never blocks a run |
 | `CONTAINER_MEMORY` / `CONTAINER_CPUS` / `CONTAINER_PIDS_LIMIT` | `512m` / `1` / `256` | per-strategy container cgroup limits |
 | `TICK_MAX_SYMBOLS` | `200` | per-account subscription cap across a feed's symbols |
 | `HTTPS_REQUIRED` | `true` | requires uvicorn `--proxy-headers` behind nginx |

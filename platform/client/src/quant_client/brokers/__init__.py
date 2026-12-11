@@ -37,12 +37,13 @@ from .base import (BrokerClient, BrokerError, OrderRequest, OrderResult,
                    ORDER_TYPE_LIMIT, ORDER_TYPE_MARKET, PRODUCT_CNC,
                    PRODUCT_INTRADAY, PRODUCT_MARGIN, SIDE_BUY, SIDE_SELL)
 from .dhan import DhanClient
+from .session import Broker, BrokerSession
 
 BROKERS = {"dhan": DhanClient}
 
 __all__ = [
     "BrokerClient", "BrokerError", "OrderRequest", "OrderResult",
-    "DhanClient", "BROKERS",
+    "DhanClient", "BROKERS", "Broker", "BrokerSession",
     "SIDE_BUY", "SIDE_SELL", "ORDER_TYPE_MARKET", "ORDER_TYPE_LIMIT",
     "PRODUCT_CNC", "PRODUCT_INTRADAY", "PRODUCT_MARGIN",
 ]

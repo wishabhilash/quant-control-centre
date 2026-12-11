@@ -110,7 +110,7 @@ export function SymbolMastersPage() {
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
-        <h1 className="text-xl font-semibold">Symbol Masters</h1>
+        <h1 className="text-xl font-semibold">Artifacts</h1>
         <div className="flex gap-2">
           {isOperator && (
             <button className="btn-ghost" disabled={busy} onClick={refreshNow}>
