@@ -480,6 +480,16 @@ export const systemApi = {
       date: string | null; size_bytes: number | null;
       updated_at: string | null }> }>(
       `/system/symbol-masters`),
+  skillArtifact: () =>
+    request<{ name: string; version: string | null;
+      size_bytes: number | null; updated_at: string | null }>(
+      `/system/artifacts/skill`),
+  downloadSkillArtifact: async () => {
+    const res = await fetch(`${BASE}/system/artifacts/skill/download`,
+      { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return res;
+  },
   refreshSymbolMaster: (broker: string) =>
     request<{ broker: string; status: string; key: string;
       rows?: number; error?: string }>(

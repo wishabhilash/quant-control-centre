@@ -39,6 +39,8 @@ function fmtWhen(iso: string | null): string {
 
 export function SymbolMastersPage() {
   const [brokers, setBrokers] = useState<MasterInfo[]>([]);
+  const [skill, setSkill] = useState<{ name: string; version: string | null;
+    size_bytes: number | null; updated_at: string | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -46,7 +48,10 @@ export function SymbolMastersPage() {
 
   const load = async () => {
     try {
-      setBrokers((await systemApi.symbolMasters()).brokers);
+      const [masters, sk] = await Promise.all([
+        systemApi.symbolMasters(), systemApi.skillArtifact()]);
+      setBrokers(masters.brokers);
+      setSkill(sk);
       setErr(null);
     } catch (e: any) {
       setErr(e?.message ?? "failed to load");
@@ -66,6 +71,24 @@ export function SymbolMastersPage() {
       a.click();
       URL.revokeObjectURL(url);
       setMsg(null);
+    } catch (e: any) {
+      setErr(e?.message ?? "download failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const downloadSkill = async () => {
+    setBusy(true);
+    try {
+      const res = await systemApi.downloadSkillArtifact();
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "quant-client-SKILL.md";
+      a.click();
+      URL.revokeObjectURL(url);
     } catch (e: any) {
       setErr(e?.message ?? "download failed");
     } finally {
@@ -179,6 +202,29 @@ export function SymbolMastersPage() {
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* The quant-client skill: how to write a strategy against the lib. */}
+      <div className="panel p-4 space-y-2">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm font-medium">Quant Client Skill</div>
+            <div className="text-xs text-slate-500">
+              How to write a strategy with <span className="mono">quant_client</span>
+              {" "}— tick feed, broker session (enter / exit / margin), symbols,
+              errors, examples.
+            </div>
+          </div>
+          <button className="btn-ghost text-xs" disabled={busy || !skill?.size_bytes}
+                  onClick={downloadSkill}>
+            Download SKILL.md
+          </button>
+        </div>
+        <div className="text-xs text-slate-500">
+          version <span className="mono">{skill?.version ?? "—"}</span>
+          {" · "}{fmtSize(skill?.size_bytes ?? null)}
+          {" · updated "}{fmtWhen(skill?.updated_at ?? null)}
+        </div>
       </div>
     </div>
   );

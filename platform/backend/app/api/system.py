@@ -144,3 +144,55 @@ def refresh_symbol_master(broker: str,
         raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                             result.get("error", "download failed"))
     return result
+
+
+# --- the quant-client skill (a repo artifact, not an S3 object) --------------
+def _client_dir():
+    """The bundled quant-client directory (same resolution as the deploy)."""
+    from pathlib import Path
+    from app.core.config import get_settings as _gs
+    s = _gs()
+    if s.client_package_dir is not None:
+        return Path(s.client_package_dir)
+    return Path(__file__).resolve().parents[3] / "client"
+
+
+def _skill_info() -> dict:
+    import re
+    from pathlib import Path
+    client = _client_dir()
+    skill = client / "SKILL.md"
+    version = None
+    pyproject = client / "pyproject.toml"
+    if pyproject.exists():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(),
+                      re.MULTILINE)
+        version = m.group(1) if m else None
+    if not skill.exists():
+        return {"name": "quant-client-skill", "version": version,
+                "size_bytes": None, "updated_at": None}
+    st = skill.stat()
+    import datetime as dt
+    return {"name": "quant-client-skill", "version": version,
+            "size_bytes": st.st_size,
+            "updated_at": dt.datetime.fromtimestamp(
+                st.st_mtime, dt.timezone.utc).isoformat()}
+
+
+@router.get("/artifacts/skill")
+def skill_artifact() -> dict:
+    """The quant-client strategy skill (SKILL.md) — versioned with the lib."""
+    return _skill_info()
+
+
+@router.get("/artifacts/skill/download")
+def download_skill_artifact():
+    """The skill document as a markdown download."""
+    from fastapi import Response
+    skill = _client_dir() / "SKILL.md"
+    if not skill.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "SKILL.md not found in the client package")
+    return Response(content=skill.read_bytes(), media_type="text/markdown",
+                    headers={"Content-Disposition":
+                             'attachment; filename="quant-client-SKILL.md"'})
