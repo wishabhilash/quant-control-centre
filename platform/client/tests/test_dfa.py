@@ -125,3 +125,17 @@ def test_unseen_tags_reports_drift(tmp_path):
     tag = b.client.orders and b.dfa._state["seen_tags"][0]
     assert b.dfa.unseen_tags([tag, "STR-005-20261211-9999"]) == \
         ["STR-005-20261211-9999"]
+
+
+def test_equity_snapshots_are_recorded(tmp_path):
+    """The Funds tab's chart reads the passbook's equity series: one point
+    per write (every fill), bounded."""
+    b = _session(tmp_path)
+    b.enter(_req())
+    b.client.fill_price = 24300.0
+    b.exit(_req(side=SIDE_SELL))
+    state = json.loads((tmp_path / "dfa_state.json").read_text())
+    equity = state["equity"]
+    assert len(equity) >= 2
+    assert equity[-1]["balance"] == 200000.0 + 120.0
+    assert all("available" in p and "reserved" in p for p in equity)

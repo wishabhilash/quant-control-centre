@@ -37,7 +37,8 @@ class DhanClient(BrokerClient):
         self._transport = transport or self._requests_transport
 
     @classmethod
-    def from_config(cls, section: Dict[str, Any]) -> "DhanClient":
+    def from_config(cls, section: Dict[str, Any],
+                    config: Optional[Dict[str, Any]] = None) -> "DhanClient":
         """Build from the runtime config's ``brokers.dhan`` section."""
         return cls(client_id=str(section.get("client_id", "")),
                    access_token=str(section.get("access_token", "")))

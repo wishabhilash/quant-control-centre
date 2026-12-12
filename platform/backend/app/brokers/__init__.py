@@ -10,12 +10,13 @@ no change.
 from __future__ import annotations
 
 from app.brokers.base import BrokerAdapter, BrokerError
+from app.brokers.paper import PaperAdapter
 from app.brokers.dhan import DhanAdapter
 from app.brokers.fyers import FyersAdapter
 
 # Every broker the platform knows about, in UI order.
 ADAPTERS: dict[str, BrokerAdapter] = {
-    a.name: a for a in (DhanAdapter(), FyersAdapter())
+    a.name: a for a in (DhanAdapter(), FyersAdapter(), PaperAdapter())
 }
 
 SUPPORTED_BROKERS: tuple[str, ...] = tuple(ADAPTERS)

@@ -192,7 +192,22 @@ q = data.quote("NSE:SBIN-EQ")         # -> {"symbol", "ltp", "raw"}
   its nearest active futures contract (rollover-aware) — `futures_contracts([...])`
   for a universe.
 
-## 7. Strategy state — `StateStore`
+## 7. The paper broker
+
+Paper trading is a **real broker on the platform**: the books (cash,
+positions, order book, tradebook) live in S3, fills are priced from the
+platform's tick snapshot, charges are computed at fill time, and every order
+is attributed by the session's tag. The strategy side is identical to live —
+`Broker("paper", config)` speaks the platform's paper API (the runner injects
+`config["paper"] = {url, token}`).
+
+- Switch venues from the Configuration tab (order broker: paper ↔ dhan).
+- The DFA gates and sizes exactly as it does live; the daily reconcile folds
+  the paper tradebook's exact charges.
+- Paper results are per account (the paper broker's books), not per strategy —
+  the per-strategy view comes from the tag attribution.
+
+## 8. Strategy state — `StateStore`
 
 Keep your own logic state (the active trade, today's candidates) in a runtime
 file — never in S3, never a database:
@@ -211,7 +226,7 @@ The file lives next to the runtime config (the strategy's own directory); it
 survives deploys and is visible in the dashboard's runtime files. The DFA
 passbook (`dfa_state.json`) is separate and platform-managed — never write it.
 
-## 8. Scheduling and runs
+## 9. Scheduling and runs
 
 - Schedules are cron expressions (5- or 6-field, timezone per schedule,
   default `Asia/Kolkata`). The schedule's `command` becomes `main.py` args:
@@ -221,7 +236,7 @@ passbook (`dfa_state.json`) is separate and platform-managed — never write it.
 - The kill switch (`config["kill_switch"]`) blocks new orders; check it before
   entering.
 
-## 9. A complete example (BTST-shaped)
+## 10. A complete example (BTST-shaped)
 
 ```python
 def run(config):
@@ -249,7 +264,7 @@ def run(config):
         print("exited:", res.order_id, res.status)
 ```
 
-## 10. Checklist before deploying
+## 11. Checklist before deploying
 
 - [ ] `main.py` calls `run(load_config())` under `__main__`.
 - [ ] Symbols are Fyers notation; no broker ids anywhere.

@@ -109,6 +109,19 @@ class Settings(BaseSettings):
     # into every strategy's passbook and check for drift.
     dfa_reconcile_hour: int = Field(default=15, alias="DFA_RECONCILE_HOUR")
     dfa_reconcile_minute: int = Field(default=45, alias="DFA_RECONCILE_MINUTE")
+    # The paper broker: the account's starting cash, and the URL the strategy
+    # uses to reach it (process mode vs container mode).
+    paper_capital: float = Field(default=1_000_000.0, alias="PAPER_CAPITAL")
+    paper_broker_url: str = Field(
+        default="http://127.0.0.1:8000/api/v1/paper",
+        alias="PAPER_BROKER_URL")
+    paper_broker_container_url: str = Field(
+        default="http://host.docker.internal:8000/api/v1/paper",
+        alias="PAPER_BROKER_CONTAINER_URL")
+    # How long the paper broker waits for a first tick after claiming a
+    # symbol (it subscribes on demand).
+    paper_price_wait_seconds: float = Field(
+        default=5.0, alias="PAPER_PRICE_WAIT_SECONDS")
     # How many attempts the connect/refresh flow makes when Dhan answers
     # "Invalid TOTP" (each attempt waits for the next 30s TOTP cycle).
     broker_connect_attempts: int = Field(default=3, alias="BROKER_CONNECT_ATTEMPTS")

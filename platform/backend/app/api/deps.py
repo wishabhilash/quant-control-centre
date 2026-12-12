@@ -59,6 +59,13 @@ def get_broker_service() -> BrokerService:
 
 
 @lru_cache
+def get_paper_broker_service():
+    from app.services.paper_broker_service import PaperBrokerService
+
+    return PaperBrokerService(get_settings(), tick_service=get_tick_service())
+
+
+@lru_cache
 def get_dfa_reconcile_service():
     from app.services.dfa_reconcile_service import DfaReconcileService
 

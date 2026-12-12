@@ -65,6 +65,16 @@ function StatusBadge({ status }: { status: BrokerStatus }) {
   return <span className={`badge badge-${tone}`}>{status}</span>;
 }
 
+function PaperLogo() {
+  return (
+    <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="9" fill="#334155" />
+      <path d="M12 27V13h7a5 5 0 0 1 0 10h-4v4z" fill="#e2e8f0" />
+      <circle cx="27" cy="25" r="2.5" fill="#94a3b8" />
+    </svg>
+  );
+}
+
 /** A broker's *enable* form fields, in display order. */
 interface FieldSpec {
   key: string;
@@ -82,6 +92,8 @@ interface BrokerSpec {
   emptyForm: Record<string, string>;
   /** The broker has a per-account tick-data feed (click the card to open it). */
   ticks: boolean;
+  /** The paper broker has an account page (click the card to open it). */
+  paper?: boolean;
 }
 
 const BROKER_SPECS: BrokerSpec[] = [
@@ -120,13 +132,26 @@ const BROKER_SPECS: BrokerSpec[] = [
     emptyForm: { username: "", client_id: "", secret_key: "", totp_key: "", pin: "" },
     ticks: true,
   },
+  {
+    name: "paper",
+    label: "Paper",
+    Logo: PaperLogo,
+    blurb: "Simulated fills at the platform's live LTP — no account, no " +
+      "credentials, no capital at risk. The DFA gates and sizes exactly as " +
+      "it does for a real broker.",
+    connectingNote: "Connecting…",
+    fields: [],
+    emptyForm: {},
+    ticks: false,
+    paper: true,
+  },
 ];
 
 /** One broker's connection card: status, enable form, retry, disconnect.
  *  Brokers with a tick feed (Fyers for now) open their tick-data page when
  *  the card is clicked (while connected). */
 function BrokerCard({ spec, info, busy, onEnable, onRetry, onDisable,
-                      onRotate, rotating, onOpenTicks }: {
+                      onRotate, rotating, onOpenTicks, onOpenPaper }: {
   spec: BrokerSpec;
   info?: BrokerInfo;
   busy: boolean;
@@ -136,11 +161,12 @@ function BrokerCard({ spec, info, busy, onEnable, onRetry, onDisable,
   onRotate: (broker: BrokerName) => Promise<void>;
   rotating: boolean;
   onOpenTicks: (broker: BrokerName) => void;
+  onOpenPaper: () => void;
 }) {
-  const { name, label, Logo, blurb, connectingNote, fields, emptyForm, ticks } = spec;
+  const { name, label, Logo, blurb, connectingNote, fields, emptyForm, ticks, paper } = spec;
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<Record<string, string>>(emptyForm);
-  const openable = ticks && info?.status === "connected";
+  const openable = (ticks || paper) && info?.status === "connected";
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,8 +178,12 @@ function BrokerCard({ spec, info, busy, onEnable, onRetry, onDisable,
   return (
     <div
       className={`panel p-4 flex items-start gap-4 ${openable ? "cursor-pointer hover:border-emerald-500/40" : ""}`}
-      onClick={openable ? () => onOpenTicks(name) : undefined}
-      title={openable ? `Open ${name} tick data` : undefined}
+      onClick={openable
+        ? () => (paper ? onOpenPaper() : onOpenTicks(name))
+        : undefined}
+      title={openable
+        ? (paper ? "Open the paper account" : `Open ${name} tick data`)
+        : undefined}
     >
       <Logo />
       <div className="flex-1">
@@ -165,7 +195,14 @@ function BrokerCard({ spec, info, busy, onEnable, onRetry, onDisable,
 
         {!info && !formOpen && (
           <button className="btn-ghost mt-3"
-                  onClick={(e) => { e.stopPropagation(); setFormOpen(true); }}>
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (fields.length === 0) {
+                      void onEnable(name, {});
+                    } else {
+                      setFormOpen(true);
+                    }
+                  }}>
             Enable
           </button>
         )}
@@ -347,9 +384,15 @@ export function BrokersPage() {
       // only that broker's fields), so the cast is safe.
       const res = await brokersApi.enable(broker,
                                           form as unknown as DhanEnableInput | FyersEnableInput);
-      setConnectNotice(res.status === "connecting");
-      setMsg("Connecting… this can take up to two minutes while the TOTP " +
-        "retries wait for a fresh window.");
+      if (broker === "paper") {
+        setConnectNotice(false);
+        setMsg("Paper broker connected — simulated fills at the platform's " +
+          "live LTP. No capital at risk.");
+      } else {
+        setConnectNotice(res.status === "connecting");
+        setMsg("Connecting… this can take up to two minutes while the TOTP " +
+          "retries wait for a fresh window.");
+      }
       await load();
     } catch (e) {
       setMsg((e as Error)?.message ?? `could not enable ${broker}`);
@@ -435,6 +478,7 @@ export function BrokersPage() {
             rotating={rotatingNames.includes(spec.name)}
             onOpenTicks={(broker) =>
               navigate({ name: "broker-ticks", broker: "fyers" })}
+            onOpenPaper={() => navigate({ name: "paper-account" })}
           />
         ))}
       </div>

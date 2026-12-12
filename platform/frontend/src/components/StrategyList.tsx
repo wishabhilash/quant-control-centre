@@ -88,6 +88,7 @@ export function StrategyList() {
               <th className="text-left p-2">Enabled</th>
               <th className="text-left p-2">Copy</th>
               <th className="text-left p-2">Deployment</th>
+              <th className="text-left p-2" title="DFA: remaining allocation / allocation">Funds</th>
               <th className="text-left p-2">Schedules</th>
               <th className="text-left p-2">Next execution</th>
               <th className="text-left p-2">Last deployed</th>
@@ -100,7 +101,19 @@ export function StrategyList() {
                 <td className="p-2">
                   <button className="text-accent hover:underline" onClick={() => navigate({ name: "strategy", id: s.strategy_id })}>
                     {s.name}
-                  </button>
+                  </button>{" "}
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                      s.order_broker === "paper"
+                        ? "border-amber-700 text-amber-400"
+                        : "border-emerald-700 text-emerald-400"
+                    }`}
+                    title={s.order_broker === "paper"
+                      ? "Paper trading — simulated fills, no capital at risk"
+                      : "Live trading — real orders"}
+                  >
+                    {s.order_broker === "paper" ? "paper" : "live"}
+                  </span>
                 </td>
                 <td className="p-2 mono">{s.strategy_id}</td>
                 <td className="p-2">{s.enabled ? "yes" : "no"}</td>
@@ -145,6 +158,16 @@ export function StrategyList() {
                 <td className="p-2">
                   <Badge status={s.deployment_status} />
                 </td>
+                <td className="p-2 mono text-xs whitespace-nowrap">
+                  {s.dfa_available != null
+                    ? `₹${s.dfa_available.toLocaleString()}`
+                    : "—"}
+                  {s.allocation != null && (
+                    <span className="text-slate-500">
+                      {" / "}₹{s.allocation.toLocaleString()}
+                    </span>
+                  )}
+                </td>
                 <td className="p-2">{s.schedule_count}</td>
                 <td className="p-2 mono">{s.next_scheduled_execution ?? "—"}</td>
                 <td className="p-2 mono">{s.last_deployed_at ?? "—"}</td>
@@ -184,7 +207,7 @@ export function StrategyList() {
               </tr>
             ))}
             {(data?.strategies ?? []).length === 0 && (
-              <tr><td colSpan={9} className="p-4 text-center text-slate-500">
+              <tr><td colSpan={10} className="p-4 text-center text-slate-500">
                 {query ? `No strategies match “${query}”.` : "No strategies yet"}
               </td></tr>
             )}

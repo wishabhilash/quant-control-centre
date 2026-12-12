@@ -43,7 +43,7 @@ class BrokerService:
                  secrets: Optional[SecretStore] = None,
                  scheduler=None):
         self.settings = settings or get_settings()
-        self.store = store or BrokerStore(self.settings)
+        self.store = store or BrokerStore()
         self.secrets = secrets or SecretStore(self.settings)
         self.scheduler = scheduler  # BrokerScheduler (or a test spy)
         self._inflight: set[str] = set()
@@ -65,6 +65,17 @@ class BrokerService:
         legitimately take ~90 s — three 30-second cycles).
         """
         adapter = get_adapter(broker)  # BrokerError for an unknown name
+        if broker == "paper":
+            # No credentials, no TOTP, no token: paper is connected the
+            # moment it is enabled. Nothing is stored in SSM.
+            doc = BrokerDocument(
+                user_id=user_id, broker=broker, status="connected",
+                enabled_at=_now_iso(), last_token_at=_now_iso(),
+                last_error=None,
+            )
+            self.store.put(doc)
+            log.info("paper broker enabled for %s", user_id)
+            return doc
         # The adapter validates + trims, refusing missing fields BEFORE
         # anything is stored (a typo should not leave credentials in SSM).
         creds: dict = adapter.normalize(req)
@@ -99,8 +110,9 @@ class BrokerService:
         """Remove the connection: credentials, token, schedule and record."""
         if broker not in SUPPORTED_BROKERS:
             raise BrokerError(f"unsupported broker: {broker}")
-        self.secrets.delete_secret(self._creds_key(user_id, broker))
-        self.secrets.delete_secret(self._token_key(user_id, broker))
+        if broker != "paper":
+            self.secrets.delete_secret(self._creds_key(user_id, broker))
+            self.secrets.delete_secret(self._token_key(user_id, broker))
         if self.scheduler is not None:
             self.scheduler.unschedule(user_id, broker)
         self.store.delete(user_id, broker)
@@ -118,6 +130,8 @@ class BrokerService:
         ``_attempt``, whose failure path marks a *connection* failed. The
         tick feed picks the new token up within its credentials-cache TTL
         (~15 s) and rebuilds its socket on its own."""
+        if broker == "paper":
+            raise BrokerError("the paper broker has no token to rotate")
         doc = self.store.get(user_id, broker)
         if doc is None:
             raise BrokerError(f"{broker} is not connected for this account")
@@ -276,6 +290,9 @@ class BrokerService:
             try:
                 doc = self.store.get(user_id, broker)
                 if doc is None or doc.status != "connected":
+                    continue
+                if broker == "paper":
+                    section[broker] = {"mode": "paper"}
                     continue
                 token = self.secrets.get_secret(self._token_key(user_id, broker))
                 if not token or not token.get("access_token"):

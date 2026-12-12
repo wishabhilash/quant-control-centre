@@ -469,6 +469,16 @@ class ProcessService:
         # schedules — the reconcile skips them).
         if doc.allocation is not None:
             payload["allocation"] = {"capital": float(doc.allocation)}
+        # The brokers the strategy trades and reads through — injected, never
+        # a config parameter (the order-broker control owns them).
+        payload["order_broker"] = doc.order_broker
+        payload["data_broker"] = doc.data_broker
+        # The paper broker: its URL (process vs container) + a short-lived
+        # token scoped to this strategy. Only when the account has paper
+        # connected — a live-only account gets nothing.
+        paper = self._paper_section(doc)
+        if paper:
+            payload["paper"] = paper
         p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         self._stage_symbol_master(doc.strategy_id)
 
@@ -499,6 +509,24 @@ class ProcessService:
         except Exception as exc:  # noqa: BLE001 — must never block a run
             log.warning("symbol master staging failed for %s (%s)",
                         strategy_id, type(exc).__name__)
+
+    def _paper_section(self, doc) -> dict:
+        """The paper broker's URL + a per-run token (empty when not connected)."""
+        if self.broker_service is None or not doc.owner_id:
+            return {}
+        try:
+            paper_doc = self.broker_service.store.get(doc.owner_id, "paper")
+        except Exception:  # noqa: BLE001 — never block a run
+            return {}
+        if paper_doc is None or paper_doc.status != "connected":
+            return {}
+        from app.core.security import issue_paper_token
+        url = (self.settings.paper_broker_container_url
+               if self.settings.runtime_isolation == "container"
+               else self.settings.paper_broker_url)
+        return {"url": url,
+                "token": issue_paper_token(doc.owner_id, doc.strategy_id,
+                                           self.settings)}
 
     def _broker_section(self, doc) -> dict:
         """The owner's broker credentials, or ``{}`` when none / unavailable."""

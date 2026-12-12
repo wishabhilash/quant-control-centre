@@ -280,3 +280,28 @@ async def require_admin(
 def ensure_production_https(request: Request, settings: Settings = Depends(get_settings)) -> None:
     if settings.is_production and settings.https_required and not request.url.scheme.startswith("https"):
         raise SecurityError("HTTPS required in production", status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+# --- paper-broker tokens (strategy → platform) --------------------------------
+def issue_paper_token(user_id: str, strategy_id: str, settings: Settings,
+                      ttl_seconds: int = 12 * 3600) -> str:
+    """A short-lived token scoped to ONE strategy's paper trading.
+
+    The runner injects it into the runtime config; the paper-broker routes
+    accept only this kind of token, so a strategy can trade its own paper
+    account and nothing else."""
+    payload = {"sub": user_id, "sid": strategy_id, "kind": "paper",
+               "iat": int(time.time()),
+               "exp": int(time.time()) + int(ttl_seconds)}
+    body = _b64e(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = _b64e(hmac.new(signing_secret(settings), body.encode("ascii"),
+                         hashlib.sha256).digest())
+    return f"{body}.{sig}"
+
+
+def decode_paper_token(token: str, settings: Settings) -> Optional[dict]:
+    """Decode + verify a paper token; None when invalid, expired or wrong kind."""
+    payload = decode_token(token, settings)
+    if payload is None or payload.get("kind") != "paper":
+        return None
+    return payload

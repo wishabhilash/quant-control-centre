@@ -21,7 +21,7 @@ from pydantic import Field
 
 from app.models.common import ApiModel
 
-BrokerName = Literal["dhan", "fyers"]
+BrokerName = Literal["dhan", "fyers", "paper"]
 BrokerStatus = Literal["connecting", "connected", "failed"]
 
 
@@ -47,6 +47,14 @@ class FyersEnableRequest(ApiModel):
     secret_key: str
     totp_key: str
     pin: str
+
+
+class PaperEnableRequest(ApiModel):
+    """The paper broker's enable form: nothing to type."""
+
+
+class PaperSecret(ApiModel):
+    """The paper broker's (empty) credential payload."""
 
 
 class DhanSecret(ApiModel):

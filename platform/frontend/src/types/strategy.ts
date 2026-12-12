@@ -38,6 +38,9 @@ export interface StrategyDocument {
   /** The virtual sub-account's capital (₹). Required for ordinary
    *  strategies; a followed copy starts unallocated (schedules can't arm). */
   allocation?: number | null;
+  /** The order broker (paper | dhan) — set by the Go-live control. */
+  order_broker?: string;
+  data_broker?: string;
   code: CodeBlock;
   configuration: Configuration;
   schedules: Schedule[];
@@ -95,6 +98,12 @@ export interface StrategySummary {
   updated_at: string | null;
   copy_trading?: boolean;
   copied?: boolean;
+  /** The virtual sub-account: capital and the passbook's remaining amount. */
+  allocation?: number | null;
+  dfa_available?: number | null;
+  /** The order broker: paper (simulated) or dhan (real orders). */
+  order_broker?: string;
+  data_broker?: string;
   /** True when the saved project differs from the deployed snapshot —
    *  the list shows the lime "Update" button (deploy the saved code). */
   source_changed?: boolean;
@@ -120,6 +129,9 @@ export interface CreateStrategyInput {
   enabled?: boolean;
   /** The virtual sub-account's capital (₹) — required by the backend. */
   allocation?: number;
+  /** The order broker (paper | dhan | …) — new strategies default to paper. */
+  order_broker?: string;
+  data_broker?: string;
   parameters?: Record<string, unknown>;
   files?: Record<string, string>;
 }
@@ -173,7 +185,7 @@ export interface AdminUser extends PublicUser {
 }
 
 // --- Broker connections -----------------------------------------------------
-export type BrokerName = "dhan" | "fyers";
+export type BrokerName = "dhan" | "fyers" | "paper";
 export type BrokerStatus = "connecting" | "connected" | "failed";
 
 /** What the API tells the UI about a connection (never a credential). */

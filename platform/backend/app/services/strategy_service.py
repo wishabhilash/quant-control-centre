@@ -68,6 +68,8 @@ class StrategyService:
             enabled=req.enabled,
             owner_id=owner_id,
             allocation=req.allocation,
+            order_broker=req.order_broker or "dhan",
+            data_broker=req.data_broker or "fyers",
             code=code,
             configuration=Configuration(parameters=req.parameters),
             schedules=[],
@@ -155,6 +157,12 @@ class StrategyService:
             enabled_changed = True
         if patch.allocation is not None:
             doc.allocation = patch.allocation
+        if patch.allocation_changed_at is not None:
+            doc.allocation_changed_at = patch.allocation_changed_at
+        if patch.order_broker is not None:
+            doc.order_broker = patch.order_broker
+        if patch.data_broker is not None:
+            doc.data_broker = patch.data_broker
         if patch.configuration is not None:
             doc.configuration = patch.configuration
         updated = self.store.update_document(doc, if_match_etag=if_match_etag)
@@ -239,9 +247,27 @@ class StrategyService:
             copy_trading=doc.copy_trading,
             copied=doc.copied_from is not None,
             allocation=doc.allocation,
+            dfa_available=self._dfa_available(doc.strategy_id),
+            order_broker=doc.order_broker,
+            data_broker=doc.data_broker,
             source_changed=state["source_changed"],
             leader_updated=state["leader_updated"],
         )
+
+    def _dfa_available(self, strategy_id: str) -> Optional[float]:
+        """The passbook's remaining allocation (None when no passbook yet)."""
+        import json
+        path = (self.settings.strategies_dir_path() / strategy_id
+                / "dfa_state.json")
+        if not path.exists():
+            return None
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        reserved = sum(float(p.get("reserve", 0.0))
+                       for p in (state.get("positions") or {}).values())
+        return round(float(state.get("balance", 0.0)) - reserved, 2)
 
     def source_state(self, doc: StrategyDocument) -> Dict[str, bool]:
         """The two update signals the workspace/list surface:

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from app.api.deps import (get_copy_service, get_deploy_service,
+from app.api.deps import (get_broker_service, get_copy_service,
+                          get_deploy_service, get_dfa_reconcile_service,
                           get_strategy_service)
-from app.core.security import Principal, get_current_user, require_auth
+from app.core.security import (Principal, get_current_user,
+                               require_admin, require_auth)
 from app.models.strategy import (
     StrategyCreate,
     StrategyDocument,
@@ -126,6 +128,10 @@ def create_strategy(req: StrategyCreate, principal: Principal = Depends(get_curr
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "allocation is required: set the strategy's initial capital (₹)")
+    # New strategies start on PAPER — the Go-live control flips the broker
+    # once the strategy has proven itself.
+    if req.order_broker is None:
+        req = req.model_copy(update={"order_broker": "paper"})
     return svc.create(req, owner_id=None if principal.is_admin else principal.user_id)
 
 
@@ -151,7 +157,8 @@ def get_strategy(strategy_id: str, response: Response,
 def update_strategy(strategy_id: str, patch: StrategyUpdate,
                    principal: Principal = Depends(get_current_user),
                    svc: StrategyService = Depends(get_strategy_service),
-                   copy: "CopyService" = Depends(get_copy_service)) -> StrategyDocument:
+                   copy: "CopyService" = Depends(get_copy_service),
+                   brokers=Depends(get_broker_service)) -> StrategyDocument:
     try:
         existing = svc.get_for_user(strategy_id, principal)  # ownership check
         # Legacy documents (and unallocated copies) must be allocated on
@@ -160,6 +167,41 @@ def update_strategy(strategy_id: str, patch: StrategyUpdate,
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 "allocation is required: set the strategy's initial capital (₹)")
+        # A change to the sub-account's terms starts a FRESH book: archive
+        # the passbook (same rule as the order-broker switch). Never with a
+        # position open — the old book is its only record.
+        if (patch.allocation is not None
+                and float(patch.allocation) != float(existing.allocation or 0)):
+            import json
+            trade_path = (svc.settings.strategies_dir_path() / strategy_id
+                          / "trade_state.json")
+            if trade_path.exists():
+                try:
+                    trade = json.loads(trade_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    trade = {}
+                active = trade.get("active_trade") or {}
+                if active and active.get("status") != "CLOSED":
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        f"a trade is open ({active.get('fyers_symbol')} — "
+                        f"{active.get('status')}) — close it before changing "
+                        "the allocation")
+            state_path = (svc.settings.strategies_dir_path() / strategy_id
+                          / "dfa_state.json")
+            if state_path.exists():
+                state_path.replace(state_path.with_name(
+                    f"dfa_state.alloc-{int(float(existing.allocation or 0))}.bak"))
+            import datetime as _dt
+            patch.allocation_changed_at = _dt.datetime.now(
+                _dt.timezone.utc).replace(microsecond=0).isoformat().replace(
+                    "+00:00", "Z")
+        # The order broker rides the normal Save too: validate the target,
+        # refuse with a trade open, archive the old book on a change.
+        if patch.order_broker is not None and patch.order_broker != existing.order_broker:
+            _apply_order_broker_change(svc, brokers, existing, patch.order_broker)
+        if patch.data_broker is not None and patch.data_broker != existing.data_broker:
+            _require_broker_connected(brokers, existing, patch.data_broker)
         doc = svc.update(strategy_id, patch)
     except StrategyServiceError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
@@ -200,23 +242,73 @@ def strategy_funds(strategy_id: str,
     """The strategy's DFA passbook (its virtual sub-account), read from the
     runtime file the session maintains. Owner-only."""
     import json
-    from app.core.config import get_settings
 
     try:
         doc = svc.get_for_user(strategy_id, principal)
     except StrategyServiceError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
                             else status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    path = (get_settings().strategies_dir_path() / strategy_id
+    path = (svc.settings.strategies_dir_path() / strategy_id
             / "dfa_state.json")
-    if not path.exists():
+    state = None
+    if path.exists():
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = None
+
+    # PAPER: the broker's tradebook is the truth — derive the equity series
+    # (and the balance) from it, so the chart survives venue switches and
+    # always matches the trades below it.
+    if doc.order_broker == "paper":
+        from app.storage.paper_store import PaperStore
+        account = PaperStore(storage=svc.store.storage,
+                             settings=svc.settings).get(doc.owner_id or "")
+        prefix = f"{strategy_id}-"
+        since = doc.allocation_changed_at
+        fills = [t for t in account.get("trades", [])
+                 if str(t.get("tag", "")).startswith(prefix)
+                 and (not since or str(t.get("ts", "")) >= since)]
+        if fills:
+            capital = float(doc.allocation or 0.0)
+            cash = capital
+            held: dict = {}       # symbol -> signed qty
+            last_price: dict = {}  # symbol -> latest fill price
+            equity = [{"ts": fills[0].get("ts"), "balance": round(capital, 2),
+                       "reserved": 0.0, "available": round(capital, 2)}]
+            for t in fills:
+                qty = int(t.get("quantity") or 0)
+                price = float(t.get("price") or 0.0)
+                charges = float(t.get("charges") or 0.0)
+                symbol = str(t.get("symbol", ""))
+                if t.get("side") == "BUY":
+                    cash -= price * qty + charges
+                    held[symbol] = held.get(symbol, 0) + qty
+                else:
+                    cash += price * qty - charges
+                    held[symbol] = held.get(symbol, 0) - qty
+                last_price[symbol] = price
+                # MARK-TO-MARKET: equity = cash + the open positions' value at
+                # the latest price. A buy converts cash into a position (no
+                # sawtooth); only P&L and charges move the curve.
+                mtm = sum(q * last_price[sym] for sym, q in held.items() if q)
+                equity.append({"ts": t.get("ts"),
+                               "balance": round(cash + mtm, 2),
+                               "reserved": 0.0,
+                               "available": round(cash + mtm, 2)})
+            final = equity[-1]["balance"]
+            state = {
+                "balance": final, "reserved": 0.0, "available": final,
+                "positions": (state or {}).get("positions") or {},
+                "equity": equity,
+                "needs_reconcile": bool((state or {}).get("needs_reconcile")),
+                "last_folded_date": (state or {}).get("last_folded_date"),
+                "source": "paper-tradebook",
+            }
+
+    if state is None:
         return {"strategy_id": strategy_id, "allocation": doc.allocation,
                 "state": None}
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"strategy_id": strategy_id, "allocation": doc.allocation,
-                "state": None, "error": "passbook unreadable"}
     positions = state.get("positions") or {}
     reserved = round(sum(float(p.get("reserve", 0.0))
                          for p in positions.values()), 2)
@@ -225,5 +317,179 @@ def strategy_funds(strategy_id: str,
             "state": {"balance": balance, "reserved": reserved,
                       "available": round(balance - reserved, 2),
                       "positions": positions,
+                      "equity": state.get("equity") or [],
                       "needs_reconcile": bool(state.get("needs_reconcile")),
                       "last_folded_date": state.get("last_folded_date")}}
+
+
+@router.post("/{strategy_id}/reconcile")
+def reconcile_strategy_funds(strategy_id: str,
+                             principal: Principal = Depends(get_current_user),
+                             svc: StrategyService = Depends(get_strategy_service),
+                             reconcile=Depends(get_dfa_reconcile_service)) -> dict:
+    """Run the DFA reconcile for ONE strategy now (fold today's exact charges,
+    check drift). Owner-scoped: it reads the owner's broker records."""
+    try:
+        doc = svc.get_for_user(strategy_id, principal)
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return reconcile.reconcile_strategy(doc)
+
+
+@router.post("/{strategy_id}/funds/clear-reconcile")
+def clear_reconcile_flag(strategy_id: str,
+                         _: None = Depends(require_admin),
+                         svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """Operator-only: clear a `needs_reconcile` flag after the position has
+    been verified by hand. The passbook itself is left as-is."""
+    import json
+    from app.core.config import get_settings
+
+    path = (svc.settings.strategies_dir_path() / strategy_id
+            / "dfa_state.json")
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "no passbook for this strategy")
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "passbook unreadable") from exc
+    state.pop("needs_reconcile", None)
+    state.pop("needs_reconcile_reason", None)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    return {"strategy_id": strategy_id, "needs_reconcile": False}
+
+
+def _require_broker_connected(brokers, doc, broker: str) -> None:
+    if broker == "paper":
+        return
+    conn = brokers.store.get(doc.owner_id or "", broker)
+    if conn is None or conn.status != "connected":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"{broker} is not connected for this account — connect it in "
+            "the Brokers tab first")
+
+
+def _apply_order_broker_change(svc, brokers, doc, target: str) -> None:
+    """Validate + archive the passbook when the ORDER broker changes."""
+    import json
+    from app.brokers import SUPPORTED_BROKERS
+
+    if target not in SUPPORTED_BROKERS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"unknown broker {target!r}")
+    _require_broker_connected(brokers, doc, target)
+    trade_path = (svc.settings.strategies_dir_path() / doc.strategy_id
+                  / "trade_state.json")
+    if trade_path.exists():
+        try:
+            trade = json.loads(trade_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            trade = {}
+        active = trade.get("active_trade") or {}
+        if active and active.get("status") != "CLOSED":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"a trade is open ({active.get('fyers_symbol')} — "
+                f"{active.get('status')}) — close it before switching broker")
+    state_path = (svc.settings.strategies_dir_path() / doc.strategy_id
+                  / "dfa_state.json")
+    if state_path.exists():
+        state_path.replace(state_path.with_name(
+            f"dfa_state.{doc.order_broker}.bak"))
+
+
+@router.post("/{strategy_id}/order-broker")
+def set_order_broker(strategy_id: str, body: dict,
+              principal: Principal = Depends(get_current_user),
+              svc: StrategyService = Depends(get_strategy_service),
+              brokers=Depends(get_broker_service)) -> dict:
+    """Go live / switch to paper — the ONE deliberate order-broker action.
+
+    Validates the target broker is connected and no trade is open, archives
+    the old passbook (paper results are retired, not lost), then sets the
+    strategy's order broker. The runner injects it as config["order_broker"] on the next
+    launch; the strategy never reads a config parameter for this."""
+    import json
+    from app.brokers import SUPPORTED_BROKERS
+    from app.core.config import get_settings
+
+    target = str(body.get("order_broker", "")).strip()
+    data_target = str(body.get("data_broker", "")).strip()
+    if target and target not in SUPPORTED_BROKERS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"unknown broker {target!r}")
+    if data_target and data_target not in SUPPORTED_BROKERS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"unknown data broker {data_target!r}")
+    try:
+        doc = svc.get_for_user(strategy_id, principal)
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    order_changed = bool(target) and target != doc.order_broker
+    if order_changed:
+        _apply_order_broker_change(svc, brokers, doc, target)
+    if data_target:
+        _require_broker_connected(brokers, doc, data_target)
+
+    patch = StrategyUpdate()
+    if target:
+        patch.order_broker = target
+    if data_target:
+        patch.data_broker = data_target
+    updated = svc.update(strategy_id, patch)
+    return {"strategy_id": strategy_id, "order_broker": updated.order_broker,
+            "data_broker": updated.data_broker}
+
+
+@router.get("/{strategy_id}/trades")
+def strategy_trades(strategy_id: str,
+                    principal: Principal = Depends(get_current_user),
+                    svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """The strategy's tradebook. Paper strategies read the paper broker's
+    tradebook (tag-attributed); live strategies return [] for now (their
+    fills live at the broker and are joined by the reconcile)."""
+    from app.storage.paper_store import PaperStore
+
+    try:
+        doc = svc.get_for_user(strategy_id, principal)
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if doc.order_broker != "paper":
+        return {"strategy_id": strategy_id, "trades": []}
+    account = PaperStore(storage=svc.store.storage,
+                         settings=svc.settings).get(doc.owner_id or "")
+    prefix = f"{strategy_id}-"
+    trades = [t for t in account.get("trades", [])
+              if str(t.get("tag", "")).startswith(prefix)]
+    return {"strategy_id": strategy_id, "trades": trades}
+
+
+@router.get("/{strategy_id}/paper-account")
+def strategy_paper_account(strategy_id: str,
+                           principal: Principal = Depends(get_current_user),
+                           svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """The paper broker's account (cash + positions) for a paper strategy."""
+    from app.storage.paper_store import PaperStore
+
+    try:
+        doc = svc.get_for_user(strategy_id, principal)
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if doc.order_broker != "paper":
+        return {"strategy_id": strategy_id, "paper": None}
+    account = PaperStore(storage=svc.store.storage,
+                         settings=svc.settings).get(doc.owner_id or "")
+    return {"strategy_id": strategy_id,
+            "paper": {"cash": float(account.get("cash", 0.0)),
+                      "capital": float(svc.settings.paper_capital),
+                      "positions": account.get("positions") or {}}}

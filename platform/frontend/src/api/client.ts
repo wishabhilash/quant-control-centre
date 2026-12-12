@@ -278,6 +278,17 @@ export function ticksStreamUrl(broker: BrokerName): string {
     `?token=${encodeURIComponent(token())}`;
 }
 
+// --- Paper broker (the platform's simulated broker) --------------------------
+export const paperApi = {
+  /** The signed-in user's paper account: cash, positions, tradebook. */
+  account: () =>
+    request<{ user_id: string; cash: number; capital: number;
+      positions: Record<string, { qty: number; avg_price: number }>;
+      trades: Array<{ tradeId: string; tag: string; symbol: string;
+        side: string; quantity: number; price: number; charges: number;
+        ts: string }> }>(`/paper/account`),
+};
+
 // --- Copy trading (the compliant "run the algo for the follower" model) ------
 export const copyApi = {
   /** Strategies enabled for copy trading across accounts (minus your own).
@@ -322,13 +333,31 @@ export const strategiesApi = {
   get: (id: string) => request<StrategyDocument>(`/strategies/${id}`),
   /** The workspace header's update signals: saved-vs-deployed divergence
    *  and, for a followed copy, whether the leader has published changes. */
+  reconcileFunds: (id: string) =>
+    request<{ strategy_id: string; status: string; charges_folded?: number;
+      fills?: number; drift?: Record<string, unknown>; error?: string }>(
+      `/strategies/${id}/reconcile`, { method: "POST" }),
+  clearReconcileFlag: (id: string) =>
+    request<{ strategy_id: string; needs_reconcile: boolean }>(
+      `/strategies/${id}/funds/clear-reconcile`, { method: "POST" }),
   funds: (id: string) =>
     request<{ strategy_id: string; allocation: number | null;
       state: { balance: number; reserved: number; available: number;
         positions: Record<string, { qty: number; avg_price: number;
           reserve: number }>;
+        equity: Array<{ ts: string; balance: number; reserved: number;
+          available: number }>;
         needs_reconcile: boolean; last_folded_date: string | null } | null;
       error?: string }>(`/strategies/${id}/funds`),
+  trades: (id: string) =>
+    request<{ strategy_id: string; trades: Array<{
+      tradeId: string; orderId: string; tag: string; symbol: string;
+      side: string; quantity: number; price: number; charges: number;
+      ts: string }> }>(`/strategies/${id}/trades`),
+  paperAccount: (id: string) =>
+    request<{ strategy_id: string; paper: { cash: number; capital: number;
+      positions: Record<string, { qty: number; avg_price: number }> } | null }>(
+      `/strategies/${id}/paper-account`),
   sourceState: (id: string) =>
     request<{ source_changed: boolean; leader_updated: boolean }>(
       `/strategies/${id}/source-state`),

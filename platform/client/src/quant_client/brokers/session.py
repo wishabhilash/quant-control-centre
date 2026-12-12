@@ -248,5 +248,5 @@ def Broker(name: str, config: Optional[Dict[str, Any]] = None) -> BrokerSession:
         raise BrokerError(
             f"{name} is not connected for this account — connect it in the "
             f"Brokers tab (config['brokers']['{name}'] is missing)")
-    client = BROKERS[name].from_config(section)
+    client = BROKERS[name].from_config(section, config)
     return BrokerSession(client, config)

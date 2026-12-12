@@ -49,10 +49,12 @@ class DfaReconcileService:
     def __init__(self, settings: Optional[Settings] = None,
                  strategy_service: Optional[StrategyService] = None,
                  broker_service: Optional[BrokerService] = None,
-                 transport: Optional[Callable[..., Any]] = None):
+                 transport: Optional[Callable[..., Any]] = None,
+                 paper_store=None):
         self.settings = settings or get_settings()
         self.strategy_service = strategy_service or StrategyService()
         self.broker_service = broker_service or BrokerService(self.settings)
+        self._paper_store = paper_store  # injectable for tests
         # transport(method, url, headers) -> (status_code, payload dict)
         self._transport = transport or self._requests_get
 
@@ -77,15 +79,20 @@ class DfaReconcileService:
         state_path = self._state_path(sid)
         today = _ist_today()
 
-        creds = self.broker_service.runtime_credentials(doc.owner_id).get("dhan")
-        if not creds:
-            return {"strategy_id": sid, "status": "skipped",
-                    "reason": "no dhan connection"}
-
-        orders = self._attributed_orders(creds, sid, today)
-        fills = self._attributed_fills(creds, sid, today, orders)
-        charges = round(sum(float(f.get(field) or 0.0)
-                            for f in fills for field in CHARGE_FIELDS), 2)
+        if doc.order_broker == "paper":
+            fills = self._paper_fills(doc, sid, today)
+            charges = round(sum(float(f.get("charges") or 0.0)
+                                for f in fills), 2)
+        else:
+            creds = self.broker_service.runtime_credentials(
+                doc.owner_id).get("dhan")
+            if not creds:
+                return {"strategy_id": sid, "status": "skipped",
+                        "reason": "no dhan connection"}
+            orders = self._attributed_orders(creds, sid, today)
+            fills = self._attributed_fills(creds, sid, today, orders)
+            charges = round(sum(float(f.get(field) or 0.0)
+                                for f in fills for field in CHARGE_FIELDS), 2)
 
         state = self._load_state(state_path)
         if state is None:
@@ -121,6 +128,30 @@ class DfaReconcileService:
         return {"strategy_id": sid, "status": "reconciled",
                 "charges_folded": charges if folded else 0.0,
                 "fills": len(fills), "drift": drift}
+
+    def _paper_fills(self, doc, sid: str, today: str) -> List[dict]:
+        """The paper broker's tradebook, attributed by tag (its own records —
+        the same fold as Dhan's trade history)."""
+        import datetime as _dt
+        import zoneinfo
+        from app.storage.paper_store import PaperStore
+
+        store = self._paper_store or PaperStore(settings=self.settings)
+        account = store.get(doc.owner_id or "")
+        prefix = f"{sid}-"
+        tz = zoneinfo.ZoneInfo(self.settings.default_timezone)
+        out = []
+        for trade in account.get("trades", []):
+            if not str(trade.get("tag", "")).startswith(prefix):
+                continue
+            ts = str(trade.get("ts", "")).replace("Z", "+00:00")
+            try:
+                day = _dt.datetime.fromisoformat(ts).astimezone(tz).date()
+            except ValueError:
+                continue
+            if day.isoformat() == today:
+                out.append(trade)
+        return out
 
     # --- broker reads --------------------------------------------------------
     def _attributed_orders(self, creds: dict, sid: str,

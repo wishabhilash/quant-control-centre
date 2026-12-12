@@ -14,6 +14,7 @@ type Route =
   | { name: "new-strategy" }
   | { name: "broker-ticks"; broker: "fyers" }
   | { name: "symbol-masters" }
+  | { name: "paper-account" }
   | { name: "copy-trading" };
 
 interface AppState {

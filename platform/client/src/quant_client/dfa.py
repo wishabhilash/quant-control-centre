@@ -109,9 +109,23 @@ class FundAllocator:
         self.fresh = True
         return state
 
+    #: Bounded equity history (the Funds tab's chart).
+    MAX_EQUITY_POINTS = 2000
+
     def _write(self, state: Dict[str, Any]) -> None:
         state["updated_at"] = _dt.datetime.now(
             _dt.timezone.utc).replace(microsecond=0).isoformat()
+        # One equity point per write (every fill, plus the daily reset) —
+        # the chart's series. Bounded so the passbook stays small.
+        positions = state.get("positions") or {}
+        reserved = round(sum(float(p.get("reserve", 0.0))
+                             for p in positions.values()), 2)
+        balance = float(state.get("balance", 0.0))
+        equity = state.setdefault("equity", [])
+        equity.append({"ts": state["updated_at"], "balance": balance,
+                       "reserved": reserved,
+                       "available": round(balance - reserved, 2)})
+        state["equity"] = equity[-self.MAX_EQUITY_POINTS:]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")

@@ -106,6 +106,14 @@ class StrategyDocument(ApiModel):
     # Required for ordinary strategies (the API enforces it); a followed copy
     # starts unallocated and cannot arm schedules until the follower sets it.
     allocation: Optional[float] = None
+    # The order broker, injected into the runtime config (config["order_broker"]).
+    # "paper" = simulated fills; "dhan" = real orders. The Go-live control
+    # flips this — never a raw config parameter.
+    order_broker: str = "dhan"
+    data_broker: str = "fyers"
+    # When the allocation last changed: the paper equity chart only folds
+    # trades from this point (the old era's book is retired, like the passbook).
+    allocation_changed_at: Optional[str] = None
     code: CodeBlock
     configuration: Configuration = Field(default_factory=Configuration)
     schedules: List[Schedule] = Field(default_factory=list)
@@ -153,6 +161,9 @@ class StrategyCreate(ApiModel):
     # value for user-created strategies; copies are created internally
     # without one (the follower allocates before arming schedules).
     allocation: Optional[float] = None
+    # The order broker: new strategies start on paper; Go-live flips it.
+    order_broker: Optional[str] = None
+    data_broker: Optional[str] = None
     parameters: Dict[str, Any] = Field(default_factory=dict)
     # Optional initial files (relative path -> UTF-8 text). Base64 encoding is
     # performed by the backend. The entry point is fixed to main.py.
@@ -164,6 +175,9 @@ class StrategyUpdate(ApiModel):
     description: Optional[str] = None
     enabled: Optional[bool] = None
     allocation: Optional[float] = None
+    order_broker: Optional[str] = None
+    data_broker: Optional[str] = None
+    allocation_changed_at: Optional[str] = None
     # Configuration (parameters) can be updated in place so a full-document Save
     # persists it. The S3 schema already carries ``configuration``; this only
     # opens it for update (spec 5, 8).
@@ -253,6 +267,11 @@ class StrategySummary(ApiModel):
     copied: bool = False
     # The virtual sub-account's capital (None = unallocated: schedules can't arm).
     allocation: Optional[float] = None
+    # The passbook's remaining allocation (None when no passbook yet).
+    dfa_available: Optional[float] = None
+    # The order broker (paper | dhan) and the data broker.
+    order_broker: str = "dhan"
+    data_broker: str = "fyers"
     # True when the SAVED project differs from the deployed snapshot (the
     # deploy-time source hash no longer matches the current code files) —
     # the list page shows the lime "Update" button for it.

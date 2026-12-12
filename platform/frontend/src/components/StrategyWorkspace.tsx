@@ -21,7 +21,7 @@
 // are stored base64-encoded in the S3 document and deployed with their original
 // relative paths (golden rule 1, 2).
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { codeApi, copyApi, deployApi, schedulesApi, strategiesApi, systemApi } from "../api/client";
+import { brokersApi, codeApi, copyApi, deployApi, getSession, schedulesApi, strategiesApi, systemApi } from "../api/client";
 import { useApp } from "../store";
 import {
   filesToTree,
@@ -41,9 +41,10 @@ import { JsonParamsEditor } from "./JsonParamsEditor";
 import { MonacoEditor } from "./MonacoEditor";
 import { LogsPanel } from "./LogsPanel";
 import { TestRunDialog } from "./TestRunDialog";
+import { EquityChart } from "./EquityChart";
 
-type Tab = "Code" | "Configuration" | "Schedules" | "Logs";
-const TABS: Tab[] = ["Code", "Configuration", "Schedules", "Logs"];
+type Tab = "Code" | "Configuration" | "Schedules" | "Funds" | "Logs";
+const TABS: Tab[] = ["Configuration", "Code", "Schedules", "Funds", "Logs"];
 
 // A local schedule before it has a server-assigned SCH-NNN id. `serverId` is set
 // on save; it is the key we upsert by, so editing preserves the id (amendment §6).
@@ -187,10 +188,29 @@ export function StrategyWorkspace({ id }: { id?: string }) {
   // The virtual sub-account's capital (₹). Required for ordinary strategies;
   // a followed copy starts empty and cannot arm schedules until set.
   const [allocationText, setAllocationText] = useState("");
+  const [loadedAllocation, setLoadedAllocation] = useState<number | null>(null);
   // The DFA passbook (read-only): what the strategy may still commit.
   const [funds, setFunds] = useState<{ balance: number; reserved: number;
     available: number; needs_reconcile: boolean;
-    last_folded_date: string | null } | null>(null);
+    last_folded_date: string | null;
+    equity: Array<{ ts: string; balance: number; reserved: number;
+      available: number }>;
+    positions: Record<string, { qty: number; avg_price: number;
+      reserve: number }> } | null>(null);
+  const [fundsMsg, setFundsMsg] = useState<string | null>(null);
+  const [trades, setTrades] = useState<Array<{ tradeId: string; symbol: string;
+    side: string; quantity: number; price: number; charges: number;
+    ts: string }>>([]);
+  const [paperAccount, setPaperAccount] = useState<{ cash: number;
+    capital: number; positions: Record<string, { qty: number;
+      avg_price: number }> } | null>(null);
+  // The order broker (paper | dhan | fyers | …) — injected by the platform,
+  // chosen here. Paper is simulated; every other broker is live.
+  const [orderBroker, setOrderBroker] = useState<string>("dhan");
+  const [brokerChoice, setBrokerChoice] = useState<string>("dhan");
+  const [dataBroker, setDataBroker] = useState<string>("fyers");
+  const [dataBrokerChoice, setDataBrokerChoice] = useState<string>("fyers");
+  const [brokerOptions, setBrokerOptions] = useState<{ broker: string; status: string }[]>([]);
 
   // --- editor state ---------------------------------------------------------
   const [tree, setTree] = useState<TreeNode>(() => filesToTree(STARTER_FILES));
@@ -306,7 +326,20 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           setEnabled(doc.enabled);
           setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
           setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
+          setLoadedAllocation(doc.allocation ?? null);
+          setOrderBroker(doc.order_broker ?? "dhan");
+          setBrokerChoice(doc.order_broker ?? "dhan");
+          setDataBroker(doc.data_broker ?? "fyers");
+          setDataBrokerChoice(doc.data_broker ?? "fyers");
+          void brokersApi.list().then((r) => setBrokerOptions(r.brokers))
+            .catch(() => {});
           void strategiesApi.funds(id).then((f) => setFunds(f.state)).catch(() => {});
+        void strategiesApi.trades(id).then((t) => setTrades(t.trades)).catch(() => {});
+        void strategiesApi.paperAccount(id).then((p) => setPaperAccount(p.paper))
+          .catch(() => {});
+          void strategiesApi.trades(id).then((t) => setTrades(t.trades)).catch(() => {});
+          void strategiesApi.paperAccount(id).then((p) => setPaperAccount(p.paper))
+            .catch(() => {});
           setTree({ name: "root", path: "", type: "folder", children: [] });
           setOpenTabs([]);
           setActiveTabPath(null);
@@ -341,7 +374,17 @@ export function StrategyWorkspace({ id }: { id?: string }) {
         setEnabled(doc.enabled);
         setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
         setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
+        setLoadedAllocation(doc.allocation ?? null);
+        setOrderBroker(doc.order_broker ?? "dhan");
+        setBrokerChoice(doc.order_broker ?? "dhan");
+        setDataBroker(doc.data_broker ?? "fyers");
+        setDataBrokerChoice(doc.data_broker ?? "fyers");
+        void brokersApi.list().then((r) => setBrokerOptions(r.brokers))
+          .catch(() => {});
         void strategiesApi.funds(id).then((f) => setFunds(f.state)).catch(() => {});
+        void strategiesApi.trades(id).then((t) => setTrades(t.trades)).catch(() => {});
+        void strategiesApi.paperAccount(id).then((p) => setPaperAccount(p.paper))
+          .catch(() => {});
         setTree(filesToTree(code.files));
         setOpenTabs(first ? [first] : []);
         setActiveTabPath(first);
@@ -628,6 +671,21 @@ export function StrategyWorkspace({ id }: { id?: string }) {
       if (allocation === null || !isFinite(allocation) || allocation <= 0) {
         throw new Error("Initial allocation (₹) is required — enter a positive amount");
       }
+      if (loadedAllocation !== null && allocation !== loadedAllocation
+          && !window.confirm(
+            `Change the allocation from ₹${loadedAllocation.toLocaleString()} ` +
+            `to ₹${allocation.toLocaleString()}? This archives the current ` +
+            "passbook and starts a fresh one at the new capital.")) {
+        return null;
+      }
+      if (brokerChoice !== orderBroker && !window.confirm(
+          brokerChoice === "paper"
+            ? "Switch to PAPER? This archives the current passbook and starts " +
+              "a fresh simulated one."
+            : `Go LIVE on ${brokerChoice}? This archives the current passbook, ` +
+              "starts a fresh live one at the allocation, and trades REAL money.")) {
+        return null;
+      }
 
       let sid = strategyId;
       if (!sid) {
@@ -637,6 +695,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           description,
           enabled,
           allocation,
+          order_broker: brokerChoice,
+          data_broker: dataBrokerChoice,
           parameters,
           files,
         });
@@ -650,6 +710,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           description,
           enabled,
           allocation,
+          order_broker: brokerChoice,
+          data_broker: dataBrokerChoice,
           configuration: { parameters },
         });
       } else {
@@ -660,6 +722,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           description,
           enabled,
           allocation,
+          order_broker: brokerChoice,
+          data_broker: dataBrokerChoice,
           configuration: { parameters },
         });
       }
@@ -681,6 +745,15 @@ export function StrategyWorkspace({ id }: { id?: string }) {
       );
       setEtag(refreshed.etag);
       setDeployment(refreshed.doc.deployment);
+      setOrderBroker(refreshed.doc.order_broker ?? brokerChoice);
+      setDataBroker(refreshed.doc.data_broker ?? dataBrokerChoice);
+      setLoadedAllocation(refreshed.doc.allocation ?? null);
+      // The Funds tab reads runtime state — refresh it after a save so the
+      // passbook/chart/tradebook never show the pre-save era.
+      void strategiesApi.funds(sid).then((f) => setFunds(f.state)).catch(() => {});
+      void strategiesApi.trades(sid).then((t) => setTrades(t.trades)).catch(() => {});
+      void strategiesApi.paperAccount(sid).then((p) => setPaperAccount(p.paper))
+        .catch(() => {});
       setBaseline(files);
       setDirty(false);
       setSaveState("saved");
@@ -1100,7 +1173,60 @@ export function StrategyWorkspace({ id }: { id?: string }) {
                   )}
                 </div>
               )}
-              <label className="flex items-center gap-2 text-sm self-end pb-1">
+            <div className="md:col-span-2 border border-border rounded p-3 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="block text-sm">
+                  <span className="text-xs text-slate-400">
+                    Order broker{" "}
+                    <span className={`mono ${orderBroker === "paper" ? "text-amber-400" : "text-emerald-400"}`}>
+                      (now: {orderBroker})
+                    </span>
+                  </span>
+                  <select
+                    className="w-full mt-1 text-xs"
+                    value={brokerChoice}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setBrokerChoice(e.target.value);
+                      markDirty();
+                    }}
+                  >
+                    <option value="paper">paper — simulated (no capital at risk)</option>
+                    {brokerOptions.filter((b) => b.broker !== "paper").map((b) => (
+                      <option key={b.broker} value={b.broker}
+                              disabled={b.status !== "connected"}>
+                        {b.broker} — live
+                        {b.status === "connected" ? "" : " (not connected)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm">
+                  <span className="text-xs text-slate-400">
+                    Data broker{" "}
+                    <span className="mono text-slate-300">(now: {dataBroker})</span>
+                  </span>
+                  <select
+                    className="w-full mt-1 text-xs"
+                    value={dataBrokerChoice}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setDataBrokerChoice(e.target.value);
+                      markDirty();
+                    }}
+                  >
+                    {brokerOptions.filter((b) => b.broker !== "paper").map((b) => (
+                      <option key={b.broker} value={b.broker}
+                              disabled={b.status !== "connected"}>
+                        {b.broker}
+                        {b.status === "connected" ? "" : " (not connected)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+              <label className="md:col-span-2 flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
                   checked={enabled}
@@ -1156,6 +1282,141 @@ export function StrategyWorkspace({ id }: { id?: string }) {
         </div>
 
         {/* Schedules — always mounted; the editor fills the tab's full width (§9) */}
+        {/* Funds — the DFA passbook (read-only; the allocation itself is a
+            Configuration setting). */}
+        <div className={`absolute inset-0 overflow-auto ${tab !== "Funds" ? "hidden" : ""}`}>
+          <div className="p-6 max-w-4xl space-y-4">
+            <div>
+              <h2 className="text-sm font-medium">Virtual sub-account (DFA)</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                The strategy&apos;s slice of the shared broker account. Every
+                entry is gated on the broker&apos;s own margin verdict against
+                the available amount; exits release their reserve. Charges are
+                folded by the daily reconcile.
+              </p>
+            </div>
+            {!funds ? (
+              <div className="text-xs text-slate-500">
+                No passbook yet — it is created on the first entry.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  {[
+                    ["Allocation", allocationText ? `₹${Number(allocationText).toLocaleString()}` : "—"],
+                    ["Available", `₹${funds.available.toLocaleString()}`],
+                    ["Balance", `₹${funds.balance.toLocaleString()}`],
+                    ["Reserved", `₹${funds.reserved.toLocaleString()}`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="border border-border rounded p-3">
+                      <div className="text-[11px] text-slate-500">{label}</div>
+                      <div className="mono text-sm mt-1">{value}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-xs text-slate-500">
+                  Charges folded through{" "}
+                  <span className="mono">{funds.last_folded_date ?? "—"}</span>
+                  {funds.balance != null && allocationText && (
+                    <span className="ml-3">
+                      Realized P&amp;L:{" "}
+                      <span className={funds.balance - Number(allocationText) >= 0
+                        ? "text-emerald-400" : "text-red-400"}>
+                        {funds.balance - Number(allocationText) >= 0 ? "+" : ""}
+                        ₹{(funds.balance - Number(allocationText)).toLocaleString()}
+                        {" "}({(((funds.balance - Number(allocationText))
+                          / Number(allocationText)) * 100).toFixed(2)}%)
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <EquityChart points={funds.equity ?? []}
+                             capital={allocationText ? Number(allocationText) : null} />
+                {funds.needs_reconcile && (
+                  <div className="border border-amber-700 rounded p-3 text-xs text-amber-400 space-y-2">
+                    <div>
+                      ⚠ This passbook needs reconciliation — trading is blocked
+                      until it is resolved.
+                    </div>
+                    <div className="flex gap-2">
+                      <button className="btn-ghost text-xs" disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setFundsMsg(null);
+                                try {
+                                  const r = await strategiesApi.reconcileFunds(strategyId!);
+                                  setFundsMsg(`reconcile: ${r.status}` +
+                                    (r.charges_folded ? ` (charges ₹${r.charges_folded})` : ""));
+                                  const f = await strategiesApi.funds(strategyId!);
+                                  setFunds(f.state);
+                                } catch (e: any) {
+                                  setFundsMsg(e?.message ?? "reconcile failed");
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}>
+                        Reconcile now
+                      </button>
+                      {getSession()?.operator && (
+                        <button className="btn-ghost text-xs" disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  setFundsMsg(null);
+                                  try {
+                                    await strategiesApi.clearReconcileFlag(strategyId!);
+                                    const f = await strategiesApi.funds(strategyId!);
+                                    setFunds(f.state);
+                                    setFundsMsg("flag cleared");
+                                  } catch (e: any) {
+                                    setFundsMsg(e?.message ?? "clear failed");
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}>
+                          Clear flag (operator)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {fundsMsg && <div className="text-xs text-slate-400">{fundsMsg}</div>}
+              </>
+            )}
+            {trades.length > 0 && (
+            <div className="panel overflow-hidden">
+              <div className="text-xs text-slate-400 px-3 pt-2">Tradebook</div>
+              <table className="w-full text-sm">
+                <thead className="text-slate-400 text-xs border-b border-border">
+                  <tr>
+                    <th className="text-left p-2">Time</th>
+                    <th className="text-left p-2">Symbol</th>
+                    <th className="text-left p-2">Side</th>
+                    <th className="text-left p-2">Qty</th>
+                    <th className="text-left p-2">Price</th>
+                    <th className="text-left p-2">Charges</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trades.slice().reverse().map((t) => (
+                    <tr key={t.tradeId} className="border-b border-border/50">
+                      <td className="p-2 mono text-xs">
+                        {t.ts.replace("T", " ").slice(0, 19)}
+                      </td>
+                      <td className="p-2 mono text-xs">{t.symbol}</td>
+                      <td className={`p-2 text-xs ${t.side === "BUY"
+                        ? "text-emerald-400" : "text-red-400"}`}>{t.side}</td>
+                      <td className="p-2 mono">{t.quantity}</td>
+                      <td className="p-2 mono">{t.price}</td>
+                      <td className="p-2 mono text-xs">₹{t.charges}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            )}
+          </div>
+        </div>
+
         <div className={`absolute inset-0 overflow-auto ${tab !== "Schedules" ? "hidden" : ""}`}>
           <div className="p-6 w-full">
             <div className="flex items-start justify-between mb-3 gap-4">

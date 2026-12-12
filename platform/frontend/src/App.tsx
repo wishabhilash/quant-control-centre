@@ -13,6 +13,7 @@ import { UsersPage } from "./pages/UsersPage";
 import { CopyTradingPage } from "./pages/CopyTradingPage";
 import { TutorialPage } from "./pages/TutorialPage";
 import { SymbolMastersPage } from "./pages/SymbolMastersPage";
+import { PaperAccountPage } from "./pages/PaperAccountPage";
 import {
   AUTH_REQUIRED_EVENT,
   AuthResponse,
@@ -77,6 +78,7 @@ export default function App() {
           <TickDataPage broker={route.broker} />
         )}
         {route.name === "symbol-masters" && <SymbolMastersPage />}
+        {route.name === "paper-account" && <PaperAccountPage />}
         {route.name === "account" && <AccountSettings />}
         {route.name === "settings" && <SystemSettings />}
         {route.name === "users" && <UsersPage />}
