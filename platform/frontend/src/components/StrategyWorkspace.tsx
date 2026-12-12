@@ -206,8 +206,8 @@ export function StrategyWorkspace({ id }: { id?: string }) {
       avg_price: number }> } | null>(null);
   // The order broker (paper | dhan | fyers | …) — injected by the platform,
   // chosen here. Paper is simulated; every other broker is live.
-  const [orderBroker, setOrderBroker] = useState<string>("dhan");
-  const [brokerChoice, setBrokerChoice] = useState<string>("dhan");
+  const [orderBroker, setOrderBroker] = useState<string>(id ? "dhan" : "paper");
+  const [brokerChoice, setBrokerChoice] = useState<string>(id ? "dhan" : "paper");
   const [dataBroker, setDataBroker] = useState<string>("fyers");
   const [dataBrokerChoice, setDataBrokerChoice] = useState<string>("fyers");
   const [brokerOptions, setBrokerOptions] = useState<{ broker: string; status: string }[]>([]);
@@ -302,6 +302,13 @@ export function StrategyWorkspace({ id }: { id?: string }) {
     id ? "loading" : "ready",
   );
   const [loadErr, setLoadErr] = useState<string | null>(null);
+
+  // The broker options are needed by the Configuration tab for BOTH a new
+  // strategy and an existing one — load them on mount, not only with a doc.
+  useEffect(() => {
+    void brokersApi.list().then((r) => setBrokerOptions(r.brokers))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!id) return; // a new strategy starts from the starter project
