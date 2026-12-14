@@ -250,45 +250,40 @@ class ProcessService:
         args = shlex.split(command) if command else []
         timeout_seconds = self.settings.default_run_timeout_seconds
 
-        # Container isolation (dual-mode): when enabled AND the per-deploy
-        # image exists, launch inside a container instead of the host venv
-        # process. The runner stays the trusted orchestrator either way, and
-        # EVERY container path falls back to process mode when its
-        # precondition is missing (no service wired, no runtime, no image) —
-        # a run is never blocked on the toolchain.
+        # Container isolation: when enabled, the run MUST be a container.
+        # There is NO process-mode fallback — a missing runtime or image is a
+        # loud failure (the run is marked failed), never a silent downgrade
+        # that would run the strategy outside the isolation boundary.
         container_name: Optional[str] = None
-        use_container = False
         if self.settings.runtime_isolation == "container":
             if self.container_service is None:
-                self._log(sid, "container isolation enabled but no container "
-                          "service wired — falling back to process mode")
-            elif self.container_service.is_available():
-                source_hash = (doc.deployment.source_hash or "none")
-                image = self.container_service.strategy_image(sid, source_hash)
-                if self.container_service.image_exists(image):
-                    container_name = f"quant-str-{sid}-{int(time.time())}"
-                    rc_for_container = self._write_container_runtime_config(
-                        sid, self.container_service.host_alias())
-                    cmd = self.container_service.run_command(
-                        image=image,
-                        workspace=self.strategy_dir(sid),
-                        runtime_config_host_path=rc_for_container,
-                        runtime_config_container_path=str(
-                            self.runtime_config_path(sid)).replace(
-                                str(self.strategy_dir(sid)), "/workspace"),
-                        container_name=container_name,
-                        args=args)
-                    use_container = True
-                    self._log(sid, f"launching in container {image}")
-                else:
-                    # Graceful fallback: no image (built before the feature, or
-                    # a build failure) → process mode. Never block a run on it.
-                    self._log(sid, "no container image for this deploy — "
-                                   "falling back to process isolation")
-            else:
-                self._log(sid, "no container runtime on this host — falling "
-                               "back to process isolation")
-        if not use_container:
+                raise ProcessServiceError(
+                    "container isolation is enabled but no container service "
+                    "is wired — refusing to run in process mode")
+            if not self.container_service.is_available():
+                raise ProcessServiceError(
+                    "container isolation is enabled but no container runtime "
+                    "is available on this host — refusing to run in process mode")
+            source_hash = (doc.deployment.source_hash or "none")
+            image = self.container_service.strategy_image(sid, source_hash)
+            if not self.container_service.image_exists(image):
+                raise ProcessServiceError(
+                    f"no container image {image} for this deploy — redeploy "
+                    "the strategy (container isolation has no process fallback)")
+            container_name = f"quant-str-{sid}-{int(time.time())}"
+            rc_for_container = self._write_container_runtime_config(
+                sid, self.container_service.host_alias())
+            cmd = self.container_service.run_command(
+                image=image,
+                workspace=self.strategy_dir(sid),
+                runtime_config_host_path=rc_for_container,
+                runtime_config_container_path=str(
+                    self.runtime_config_path(sid)).replace(
+                        str(self.strategy_dir(sid)), "/workspace"),
+                container_name=container_name,
+                args=args)
+            self._log(sid, f"launching in container {image}")
+        else:
             python = self.venv_python(sid)
             if not python.exists():
                 raise ProcessServiceError(f"venv interpreter missing for {sid} (did you deploy?)")

@@ -173,7 +173,8 @@ class DeployService:
             # to process mode when the image is missing, so deploys never
             # break over the container toolchain.
             self._build_and_smoke_container_image(
-                target, staging, files, doc, entrypoint, strategy_id)
+                target, staging, files, doc, entrypoint, strategy_id,
+                source_hash)
 
             # (10,11) smoke test (import the entry point from the staged project).
             self._smoke_test(target, staging, doc, entrypoint, strategy_id)
@@ -439,16 +440,17 @@ class DeployService:
     def _build_and_smoke_container_image(self, target: Path, staging: Path,
                                          files: dict[str, str], doc,
                                          entrypoint: str,
-                                         strategy_id: Optional[str]) -> None:
+                                         strategy_id: Optional[str],
+                                         source_hash: str = "") -> None:
         """Build the per-deploy strategy image (RUNTIME_ISOLATION=container)
         and smoke-test the entry-point import INSIDE it — the same guarantee
         the venv smoke test gives process mode: an unimportable strategy
         would fail on every scheduled tick.
 
-        Fail-open by design: no runtime, a failed build, or a missing base
-        image all log and skip — the runner falls back to process isolation
-        when the image is absent, so a container-toolchain problem never
-        blocks a deploy."""
+        STRICT by design: container isolation has no process fallback, so a
+        missing runtime, a failed build or a failed smoke test FAILS the
+        deploy — a strategy that cannot run in its container must not be
+        marked deployed."""
         if self.settings.runtime_isolation != "container":
             if strategy_id:
                 self._log(strategy_id, "container isolation: off "
@@ -457,28 +459,27 @@ class DeployService:
             return
         svc = self.container_service
         if svc is None or not svc.is_available():
-            if strategy_id:
-                self._log(strategy_id, "container isolation enabled but no "
-                          "container runtime on this host — skipping the "
-                          "image build (runs fall back to process mode)")
-            return
+            raise DeployError(
+                "container isolation is enabled but no container runtime is "
+                "available on this host — the deploy cannot produce an image")
         top = (entrypoint[:-3] if entrypoint.endswith(".py")
                else entrypoint).split("/")[0]
         if strategy_id:
             self._log(strategy_id, "building the strategy image …")
         client_dir = self._client_package_dir()
+        # The tag MUST be this deploy's hash — the runner looks the image up
+        # by the hash the deploy is about to record (doc.deployment still
+        # carries the PREVIOUS deploy's hash here).
         tag = svc.build_strategy_image(
-            staging, strategy_id, doc.deployment.source_hash or "",
+            staging, strategy_id, source_hash,
             has_requirements=bool(
                 next((m for m in DEPENDENCY_MANIFESTS if m in files), None)),
             client_dir=client_dir if (client_dir and client_dir.exists())
             else None)
         if tag is None:
-            if strategy_id:
-                self._log(strategy_id,
-                          "strategy image build FAILED — runs will fall "
-                          "back to process isolation", tag="ERROR")
-            return
+            raise DeployError(
+                "strategy image build failed — container isolation has no "
+                "process fallback")
         if strategy_id:
             self._log(strategy_id, f"strategy image built: {tag}")
         # The GC: exactly one image per strategy survives (the deployed one).

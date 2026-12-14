@@ -315,24 +315,21 @@ def test_stop_command_targets_the_container_by_name(container_service):
 
 
 # --- dual-mode semantics at the service level ---------------------------------
-def test_launch_falls_back_to_process_mode_without_an_image(
+def test_container_mode_refuses_to_run_without_an_image(
         strategy_service, settings, monkeypatch):
     """RUNTIME_ISOLATION=container with NO image for this deploy → the run
-    still launches in process mode (never block a run on the toolchain)."""
-    from app.services.process_service import ProcessService
+    FAILS loudly. There is no process-mode fallback: running outside the
+    isolation boundary silently is exactly what this mode forbids."""
+    from app.services.process_service import ProcessService, ProcessServiceError
     from tests.test_process import _deployed, _capture_launch
 
     settings = settings.model_copy(update={"runtime_isolation": "container"})
     sid = _deployed(strategy_service, settings)
     calls = _capture_launch(monkeypatch)
     svc = ProcessService(settings, strategy_service)  # no container service
-    # The venv interpreter exists (the fake Popen doesn't need a real one).
-    info = svc.start(sid)
-    assert info.pid
-    cmd = calls[-1]
-    assert cmd[0].endswith(".venv/bin/python"), cmd[:2]
-    assert not any("run" in c for c in cmd if isinstance(c, str) and c == "run")
-    svc.read_state(sid).get("pid")
+    with pytest.raises(ProcessServiceError, match="no container service"):
+        svc.start(sid)
+    assert calls == []  # nothing was launched
 
 
 def test_launch_records_the_container_name_in_state(strategy_service, settings,
