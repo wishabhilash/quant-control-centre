@@ -124,10 +124,30 @@ class DfaReconcileService:
         if drift:
             log.warning("DFA position drift for %s: %s", sid, drift)
 
+        # 3) resolve the flag when the passbook now agrees with the broker.
+        #    The flag exists to stop trading on a passbook that forgot open
+        #    positions; once the positions match, the concern is gone. Paper
+        #    only: its symbols are the platform notation, so the comparison is
+        #    exact. Dhan's tradingSymbol differs — that stays operator-cleared.
+        resolved = False
+        if state.get("needs_reconcile") and doc.order_broker == "paper":
+            broker_positions = self._paper_positions(doc)
+            if self._positions_match(state, broker_positions):
+                state.pop("needs_reconcile", None)
+                state.pop("needs_reconcile_reason", None)
+                resolved = True
+                log.info("DFA needs_reconcile cleared for %s — passbook "
+                         "matches the paper broker's positions", sid)
+            else:
+                log.warning("DFA needs_reconcile kept for %s — passbook %s vs "
+                            "broker %s", sid, self._book_positions(state),
+                            broker_positions)
+
         self._write_state(state_path, state)
         return {"strategy_id": sid, "status": "reconciled",
                 "charges_folded": charges if folded else 0.0,
-                "fills": len(fills), "drift": drift}
+                "fills": len(fills), "drift": drift,
+                "reconcile_resolved": resolved}
 
     def _paper_fills(self, doc, sid: str, today: str) -> List[dict]:
         """The paper broker's tradebook, attributed by tag (its own records —
@@ -154,6 +174,30 @@ class DfaReconcileService:
         return out
 
     # --- broker reads --------------------------------------------------------
+    def _paper_positions(self, doc) -> Dict[str, int]:
+        """The paper account's open positions (platform notation, so directly
+        comparable with the passbook)."""
+        from app.storage.paper_store import PaperStore
+
+        store = self._paper_store or PaperStore(settings=self.settings)
+        account = store.get(doc.owner_id or "")
+        return {sym: int(pos.get("qty", 0))
+                for sym, pos in (account.get("positions") or {}).items()}
+
+    @staticmethod
+    def _book_positions(state: dict) -> Dict[str, int]:
+        return {sym: int(pos.get("qty", 0))
+                for sym, pos in (state.get("positions") or {}).items()}
+
+    @classmethod
+    def _positions_match(cls, state: dict,
+                         broker_positions: Dict[str, int]) -> bool:
+        """True when the passbook and the broker hold exactly the same open
+        quantities (flat symbols ignored on both sides)."""
+        book = {s: q for s, q in cls._book_positions(state).items() if q}
+        broker = {s: q for s, q in broker_positions.items() if q}
+        return book == broker
+
     def _attributed_orders(self, creds: dict, sid: str,
                            today: str) -> List[dict]:
         status, payload = self._get(creds, "/orders")

@@ -480,6 +480,15 @@ class DeployService:
             raise DeployError(
                 "strategy image build failed — container isolation has no "
                 "process fallback")
+        # The tag the runner will look up MUST be the hash this deploy records.
+        # A mismatch (e.g. building with the previous deploy's hash) produces a
+        # deployment that can never launch — fail here, not at 09:20 tomorrow.
+        expected = svc.strategy_image(strategy_id, source_hash)
+        if tag != expected:
+            raise DeployError(
+                f"strategy image tag {tag!r} does not match the deploy hash "
+                f"({expected!r}) — refusing to record a deployment the runner "
+                "cannot launch")
         if strategy_id:
             self._log(strategy_id, f"strategy image built: {tag}")
         # The GC: exactly one image per strategy survives (the deployed one).

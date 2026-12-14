@@ -139,3 +139,81 @@ def test_unallocated_strategies_are_skipped(settings, strategy_service):
                                   owner_id="u1")
     svc = _service(settings, strategy_service, [], [])
     assert svc.reconcile_all() == []
+
+
+# --- needs_reconcile resolution (paper) --------------------------------------
+class FakePaperStore:
+    def __init__(self, account):
+        self.account = account
+
+    def get(self, user_id):
+        return self.account
+
+
+def _paper_strategy(strategy_service, allocation=200000.0):
+    from app.models.strategy import StrategyCreate
+    return strategy_service.create(
+        StrategyCreate(name="Paper", allocation=allocation,
+                       order_broker="paper", files={"main.py": "x=1"}),
+        owner_id="u1")
+
+
+def _paper_service(settings, strategy_service, account):
+    return DfaReconcileService(settings, strategy_service, FakeBrokerService(),
+                               paper_store=FakePaperStore(account))
+
+
+def test_needs_reconcile_clears_when_both_are_flat(settings, strategy_service):
+    doc = _paper_strategy(strategy_service)
+    _write_state(settings, doc.strategy_id, needs_reconcile=True,
+                 needs_reconcile_reason="passbook was missing")
+    svc = _paper_service(settings, strategy_service,
+                         {"positions": {}, "trades": []})
+
+    out = svc.reconcile_strategy(doc)
+
+    assert out["reconcile_resolved"] is True
+    state = json.loads(_state_path(settings, doc.strategy_id).read_text())
+    assert "needs_reconcile" not in state
+    assert "needs_reconcile_reason" not in state
+
+
+def test_needs_reconcile_clears_when_both_hold_the_same(settings, strategy_service):
+    doc = _paper_strategy(strategy_service)
+    _write_state(settings, doc.strategy_id, needs_reconcile=True,
+                 positions={"NSE:SBIN-EQ": {"qty": 1, "reserve": 0.0}})
+    svc = _paper_service(settings, strategy_service,
+                         {"positions": {"NSE:SBIN-EQ": {"qty": 1}}, "trades": []})
+
+    out = svc.reconcile_strategy(doc)
+
+    assert out["reconcile_resolved"] is True
+    state = json.loads(_state_path(settings, doc.strategy_id).read_text())
+    assert "needs_reconcile" not in state
+
+
+def test_needs_reconcile_stays_when_positions_differ(settings, strategy_service):
+    doc = _paper_strategy(strategy_service)
+    _write_state(settings, doc.strategy_id, needs_reconcile=True)
+    svc = _paper_service(settings, strategy_service,
+                         {"positions": {"NSE:SBIN-EQ": {"qty": 1}}, "trades": []})
+
+    out = svc.reconcile_strategy(doc)
+
+    assert out["reconcile_resolved"] is False
+    state = json.loads(_state_path(settings, doc.strategy_id).read_text())
+    assert state["needs_reconcile"] is True
+
+
+def test_dhan_strategy_flag_is_left_to_the_operator(settings, strategy_service):
+    doc = _strategy(strategy_service)          # order_broker defaults to dhan
+    _write_state(settings, doc.strategy_id, needs_reconcile=True)
+    orders = [_order("O1", f"{doc.strategy_id}-20261211-0001")]
+    fills = [_fill("O1", 1, "BUY", 24180.0, charges=40.0)]
+    svc = _service(settings, strategy_service, orders, fills)
+
+    out = svc.reconcile_strategy(doc)
+
+    assert out["reconcile_resolved"] is False
+    state = json.loads(_state_path(settings, doc.strategy_id).read_text())
+    assert state["needs_reconcile"] is True
