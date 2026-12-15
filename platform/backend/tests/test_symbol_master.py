@@ -187,6 +187,9 @@ def _dhan_master_body():
             expiry="2026-12-29 14:30:00", strike="-0.01000", opt="XX"),
         row(sec="139999", inst="FUTIDX", tsym="NIFTY-Jan2027-FUT", lot="75.0",
             expiry="2027-01-28 15:30:00", strike="-0.01000", opt="XX"),
+        row(sec="578249", inst="FUTCOM", tsym="NATURALGAS-28Dec2026-FUT",
+            lot="1.0", expiry="2026-12-28 23:30:00", strike="0.0", opt="XX",
+            exch="MCX"),
     ])
 
 
@@ -209,6 +212,7 @@ def _fyers_master_body():
     import zoneinfo
     tz = zoneinfo.ZoneInfo("Asia/Kolkata")
     expiry = str(int(dt.datetime(2026, 12, 29, 15, 30, tzinfo=tz).timestamp()))
+    ng_expiry = str(int(dt.datetime(2026, 12, 28, 23, 30, tzinfo=tz).timestamp()))
     segments = {
         "NSE_CM": [_fyers_row_full("NSE:RELIANCE-EQ",
                                    "RELIANCE INDUSTRIES LTD", "RELIANCE",
@@ -219,6 +223,10 @@ def _fyers_master_body():
             _fyers_row_full("NSE:RELIANCE26D311020CE",
                             "RELIANCE 31 Dec 26 1020 CE", "RELIANCE",
                             str(int(expiry) + 172800), "1020.0", "CE"),
+        ],
+        "MCX_COM": [
+            _fyers_row_full("MCX:NATURALGAS26DECFUT", "NATURALGAS 28 Dec 26 FUT",
+                            "NATURALGAS", ng_expiry, "-1.0", "XX", lot="1"),
         ],
     }
     files = {}
@@ -252,7 +260,7 @@ def test_quant_master_joins_both_brokers(settings, fake_s3):
     svc.refresh("fyers")
     result = svc.build_quant_master()
     assert result["status"] == "built"
-    assert result["matched"] == 2   # equity + future
+    assert result["matched"] == 3   # equity + NSE future + MCX future
     assert result["dhan_only"] == 1  # the NIFTY future
 
     import gzip
@@ -267,6 +275,12 @@ def test_quant_master_joins_both_brokers(settings, fake_s3):
     assert fut[ix["dhan_security_id"]] == "132599"
     assert fut[ix["expiry"]] == "2026-12-29"
     assert fut[ix["lot_size"]] == "500"
+
+    # the joined MCX commodity future (FUTCOM → FUT)
+    ng = by_symbol["MCX:NATURALGAS26DECFUT"]
+    assert ng[ix["dhan_security_id"]] == "578249"
+    assert ng[ix["kind"]] == "FUT"
+    assert ng[ix["exchange"]] == "MCX"
 
     # the joined equity
     eq = by_symbol["NSE:RELIANCE-EQ"]

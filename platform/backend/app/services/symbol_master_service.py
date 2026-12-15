@@ -54,7 +54,8 @@ QUANT_COLUMNS = ["symbol", "exchange", "segment", "kind", "underlying",
 
 #: Dhan's instrument names → the normalized kind.
 DHAN_KINDS = {"EQUITY": "EQ", "FUTSTK": "FUT", "FUTIDX": "FUT",
-              "OPTSTK": "OPT", "OPTIDX": "OPT"}
+              "FUTCOM": "FUT", "OPTSTK": "OPT", "OPTIDX": "OPT",
+              "OPTFUT": "OPT"}
 
 
 class SymbolMasterError(Exception):
