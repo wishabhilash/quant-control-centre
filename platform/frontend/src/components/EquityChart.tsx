@@ -6,6 +6,8 @@
  * normalized to the plot height, with the drawdown drawn as an amber band
  * from the top.
  */
+import { fmtIst } from "../lib/time";
+
 export interface EquityPoint {
   ts: string;
   balance: number;
@@ -85,9 +87,9 @@ export function EquityChart({ points, capital }: {
         )}
       </svg>
       <div className="flex justify-between text-[10px] text-slate-500">
-        <span>{points[0].ts.replace("T", " ").slice(0, 16)}</span>
+        <span>{fmtIst(points[0].ts).slice(0, 16)}</span>
         <span className="text-amber-400/70">drawdown %</span>
-        <span>{last.ts.replace("T", " ").slice(0, 16)}</span>
+        <span>{fmtIst(last.ts).slice(0, 16)}</span>
       </div>
     </div>
   );

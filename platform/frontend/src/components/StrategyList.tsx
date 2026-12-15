@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { adminApi, copyApi, deployApi, getSession, strategiesApi } from "../api/client";
 import type { StrategyListResponse, StrategySummary } from "../types/strategy";
 import { useApp } from "../store";
+import { fmtIstIso } from "../lib/time";
 
 function Badge({ status }: { status: string }) {
   const tone =
@@ -170,7 +171,7 @@ export function StrategyList() {
                 </td>
                 <td className="p-2">{s.schedule_count}</td>
                 <td className="p-2 mono">{s.next_scheduled_execution ?? "—"}</td>
-                <td className="p-2 mono">{s.last_deployed_at ?? "—"}</td>
+                <td className="p-2 mono">{fmtIstIso(s.last_deployed_at)}</td>
                 <td className="p-2 text-right whitespace-nowrap">
                   {/* Deploy lives in the workspace (where the code is);
                       this row keeps only lifecycle + destructive actions. */}

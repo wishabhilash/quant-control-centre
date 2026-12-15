@@ -42,6 +42,7 @@ import { MonacoEditor } from "./MonacoEditor";
 import { LogsPanel } from "./LogsPanel";
 import { TestRunDialog } from "./TestRunDialog";
 import { EquityChart } from "./EquityChart";
+import { fmtIst } from "../lib/time";
 
 type Tab = "Code" | "Configuration" | "Schedules" | "Funds" | "Logs";
 const TABS: Tab[] = ["Configuration", "Code", "Schedules", "Funds", "Logs"];

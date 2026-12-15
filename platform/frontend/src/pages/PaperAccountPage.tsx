@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { paperApi } from "../api/client";
 import { useApp } from "../store";
+import { fmtIst } from "../lib/time";
 
 interface PaperAccount {
   user_id: string;
@@ -121,9 +122,7 @@ export function PaperAccountPage() {
               <tbody>
                 {account.trades.map((t) => (
                   <tr key={t.tradeId} className="border-b border-border/50">
-                    <td className="p-2 mono text-xs">
-                      {t.ts.replace("T", " ").slice(0, 19)}
-                    </td>
+                    <td className="p-2 mono text-xs">{fmtIst(t.ts)}</td>
                     <td className="p-2 mono text-xs text-slate-400">
                       {t.tag.split("-").slice(0, 2).join("-") || "—"}
                     </td>
