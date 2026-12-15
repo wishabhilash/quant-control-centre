@@ -136,3 +136,20 @@ def test_futures_contracts_skips_missing_names(staged):
     from quant_client import instruments as ins
     resolved = ins.futures_contracts(["RELIANCE", "NOPE"])
     assert [c["underlying"] for c in resolved] == ["RELIANCE"]
+
+
+def test_contract_multiplier_is_one_outside_mcx():
+    from quant_client import instruments as ins
+    assert ins.contract_multiplier("NSE:RELIANCE26DECFUT") == 1.0
+    assert ins.contract_multiplier("NSE:SBIN-EQ") == 1.0
+
+
+def test_contract_multiplier_maps_mcx_underlyings():
+    from quant_client import instruments as ins
+    assert ins.contract_multiplier("MCX:NATURALGAS26DECFUT") == 1250
+    assert ins.contract_multiplier("MCX:NATGASMINI26DECFUT") == 250
+    # longest prefix wins: GOLDM (100) must not match GOLD (1000)
+    assert ins.contract_multiplier("MCX:GOLDM26DECFUT") == 100
+    assert ins.contract_multiplier("MCX:CRUDEOILM26DECFUT") == 10
+    # unknown MCX underlying is loud but safe
+    assert ins.contract_multiplier("MCX:UNKNOWN26DECFUT") == 1.0

@@ -172,11 +172,13 @@ class FundAllocator:
     def record_entry(self, tag: str, symbol: str, qty: int, price: float,
                      reserve: float) -> None:
         """A confirmed entry fill: the position and its reserved margin."""
+        from .instruments import contract_multiplier
         positions = self._state.setdefault("positions", {})
         pos = positions.get(symbol)
         if pos is None:
             positions[symbol] = {"qty": int(qty), "avg_price": float(price),
-                                 "reserve": round(float(reserve), 2)}
+                                 "reserve": round(float(reserve), 2),
+                                 "multiplier": contract_multiplier(symbol)}
         else:
             total_qty = int(pos["qty"]) + int(qty)
             pos["avg_price"] = round(
@@ -191,7 +193,9 @@ class FundAllocator:
                     price: float) -> float:
         """A confirmed exit fill: release the reserve, realize the P&L.
 
-        Returns the realized gross P&L folded into the balance."""
+        Returns the realized gross P&L folded into the balance. The P&L is
+        ``(exit − entry) × qty × multiplier`` — for MCX one lot is 1,250 mmBtu
+        (NATURALGAS), so a ₹1 move is ₹1,250 per lot, not ₹1."""
         positions = self._state.setdefault("positions", {})
         pos = positions.get(symbol)
         realized = 0.0
@@ -200,8 +204,9 @@ class FundAllocator:
             closed = min(int(qty), abs(held))
             if closed > 0:
                 sign = 1.0 if held > 0 else -1.0
+                multiplier = float(pos.get("multiplier", 1.0))
                 realized = round((float(price) - float(pos["avg_price"]))
-                                 * closed * sign, 2)
+                                 * closed * sign * multiplier, 2)
                 release = round(float(pos["reserve"]) * closed / abs(held), 2)
                 pos["reserve"] = round(float(pos["reserve"]) - release, 2)
                 pos["qty"] = held - closed * int(sign)

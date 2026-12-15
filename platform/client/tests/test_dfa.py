@@ -95,6 +95,23 @@ def test_exit_releases_the_reserve_and_realizes_pnl(tmp_path):
     assert SYMBOL not in state["positions"]
 
 
+def test_mcx_pnl_applies_the_contract_multiplier(tmp_path):
+    """One lot of NATURALGAS is 1,250 mmBtu: a ₹1 move is ₹1,250 per lot."""
+    from quant_client.brokers.session import BrokerSession
+    config = {"strategy_id": "STR-010",
+              "allocation": {"capital": 500000.0,
+                             "state_path": str(tmp_path / "dfa_state.json")}}
+    b = BrokerSession(FakeBroker(margin=90000.0, fill_price=358.0), config)
+    mcx = OrderRequest(symbol="MCX:NATURALGAS26DECFUT", side=SIDE_BUY,
+                       quantity=1, product=PRODUCT_MARGIN)
+    b.enter(mcx)
+    b.client.fill_price = 359.0               # +1 per mmBtu
+    b.exit(OrderRequest(symbol="MCX:NATURALGAS26DECFUT", side=SIDE_SELL,
+                        quantity=1, product=PRODUCT_MARGIN))
+    # +1 × 1 lot × 1,250 mmBtu = +1,250
+    assert b.available() == 500000.0 + 1250.0
+
+
 def test_partial_exit_releases_proportionally(tmp_path):
     b = _session(tmp_path, capital=400000.0)
     b.enter(_req(qty=2))                      # reserve 78500 for 2 units

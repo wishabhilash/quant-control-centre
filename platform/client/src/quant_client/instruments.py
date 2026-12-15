@@ -24,7 +24,54 @@ import os
 from typing import Any, Dict, Optional
 
 __all__ = ["InstrumentsError", "load", "lookup", "security_id", "staged_path",
-           "futures_contract", "futures_contracts"]
+           "futures_contract", "futures_contracts", "contract_multiplier"]
+
+
+#: MCX contract multipliers (units per lot). Neither broker's symbol master
+#: carries this — Fyers' "Minimum lot size" and Dhan's ``SEM_LOT_UNITS`` /
+#: ``LOT_SIZE`` are all 1 for MCX, because Dhan's order quantity *is* the lot.
+#: The multiplier is exchange-side, so P&L and notional need this map. Keyed
+#: by the underlying (longest prefix wins, so ``GOLDM`` beats ``GOLD``).
+#: Mirrors ``app/services/paper_broker_service.py`` — keep the two in sync.
+MCX_MULTIPLIERS = {
+    "NATURALGAS": 1250,   # mmBtu
+    "NATGASMINI": 250,    # mmBtu
+    "CRUDEOIL": 100,      # barrels
+    "CRUDEOILM": 10,      # barrels
+    "GOLD": 1000,         # grams (1 kg)
+    "GOLDM": 100,         # grams
+    "GOLDGUINEA": 8,      # grams
+    "GOLDPETAL": 1,       # gram
+    "SILVER": 30,         # kg
+    "SILVERM": 5,         # kg
+    "SILVERMIC": 1,       # kg
+    "COPPER": 2500,       # kg
+    "ZINC": 5000,         # kg
+    "ALUMINIUM": 5000,    # kg
+    "LEAD": 5000,         # kg
+    "NICKEL": 1500,       # kg
+    "COTTON": 4250,       # kg (25 bales × 170 kg)
+    "MENTHAOIL": 360,     # kg
+    "CARDAMOM": 100,      # kg
+    "CPO": 10000,         # kg (10 MT)
+}
+
+
+def contract_multiplier(symbol: str) -> float:
+    """Units per lot for a platform symbol (1.0 for everything but MCX).
+
+    The brokers' masters carry the *order* lot size (1 for MCX), not the
+    exchange contract multiplier. Unknown MCX underlyings fall back to 1.0
+    with a warning — never silently misprice.
+    """
+    if not symbol.upper().startswith("MCX:"):
+        return 1.0
+    body = symbol.split(":", 1)[1].upper()
+    for underlying in sorted(MCX_MULTIPLIERS, key=len, reverse=True):
+        if body.startswith(underlying):
+            return float(MCX_MULTIPLIERS[underlying])
+    print(f"Warning: no MCX contract multiplier for {symbol} — using 1.0")
+    return 1.0
 
 
 class InstrumentsError(Exception):

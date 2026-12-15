@@ -100,6 +100,17 @@ def test_dhan_master_is_stored_verbatim(settings, fake_s3):
     assert stored == _dhan_body().decode()
 
 
+def test_refresh_all_skips_brokers_without_a_master(settings, fake_s3):
+    """Paper has no public master — the job must not fail on it."""
+    files = {"https://images.dhan.co/api-data/api-scrip-master.csv": _dhan_body()}
+    files.update(_fyers_files())
+    svc = _service(settings, fake_s3, files)
+    results = svc.refresh_all()
+    brokers = {r["broker"] for r in results}
+    assert "paper" not in brokers
+    assert brokers == {"dhan", "fyers"}
+
+
 def test_fyers_segment_files_combine_into_one_object(settings, fake_s3):
     svc = _service(settings, fake_s3, _fyers_files())
     result = svc.refresh("fyers")

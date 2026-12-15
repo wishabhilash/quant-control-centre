@@ -112,8 +112,14 @@ class SymbolMasterService:
         return {"broker": broker, "status": "updated", "key": key, "rows": rows}
 
     def refresh_all(self) -> List[Dict[str, Any]]:
-        """Every broker that declares a master (the scheduled job body)."""
-        return [self.refresh(broker) for broker in SUPPORTED_BROKERS]
+        """Every broker that declares a master (the scheduled job body).
+
+        Brokers without a public master (paper) are skipped — the symbol
+        master is a broker-data concern, not a venue concern. Including them
+        would make the job fail on a broker that has nothing to download.
+        """
+        return [self.refresh(broker) for broker in SUPPORTED_BROKERS
+                if ADAPTERS[broker].symbol_master_files]
 
     def latest_key(self, broker: str) -> Optional[str]:
         """The newest available master for a broker (None when none yet)."""

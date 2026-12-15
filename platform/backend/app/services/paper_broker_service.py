@@ -26,6 +26,54 @@ log = get_logger("services.paper_broker")
 #: leveraged products a fraction (paper has no SPAN).
 MARGIN_PCT = {"CNC": 1.0, "INTRADAY": 0.2, "MARGIN": 0.2}
 
+#: MCX contract multipliers (units per lot). Neither broker's symbol master
+#: carries this — Fyers' "Minimum lot size" and Dhan's ``SEM_LOT_UNITS`` /
+#: ``LOT_SIZE`` are all 1 for MCX, because Dhan's order quantity *is* the lot.
+#: The multiplier is exchange-side, so the paper broker needs this map to price
+#: MCX notional, cash flow and charges correctly. Keyed by the underlying
+#: (longest prefix wins, so ``GOLDM`` beats ``GOLD``). Unknown MCX symbols fall
+#: back to 1.0 with a warning — never silently misprice.
+MCX_MULTIPLIERS = {
+    "NATURALGAS": 1250,   # mmBtu
+    "NATGASMINI": 250,    # mmBtu
+    "CRUDEOIL": 100,      # barrels
+    "CRUDEOILM": 10,      # barrels
+    "GOLD": 1000,         # grams (1 kg)
+    "GOLDM": 100,         # grams
+    "GOLDGUINEA": 8,      # grams
+    "GOLDPETAL": 1,       # gram
+    "SILVER": 30,         # kg
+    "SILVERM": 5,         # kg
+    "SILVERMIC": 1,       # kg
+    "COPPER": 2500,       # kg
+    "ZINC": 5000,         # kg
+    "ALUMINIUM": 5000,    # kg
+    "LEAD": 5000,         # kg
+    "NICKEL": 1500,       # kg
+    "COTTON": 4250,       # kg (25 bales × 170 kg)
+    "MENTHAOIL": 360,     # kg
+    "CARDAMOM": 100,      # kg
+    "CPO": 10000,         # kg (10 MT)
+}
+
+
+def contract_multiplier(symbol: str) -> float:
+    """Units per lot for a platform symbol (1.0 for everything but MCX).
+
+    The brokers' masters carry the *order* lot size (1 for MCX), not the
+    exchange contract multiplier, so this is the one place the paper broker
+    learns it. Loud on an unknown MCX underlying rather than guessing 1.0.
+    """
+    if not symbol.upper().startswith("MCX:"):
+        return 1.0
+    body = symbol.split(":", 1)[1].upper()
+    for underlying in sorted(MCX_MULTIPLIERS, key=len, reverse=True):
+        if body.startswith(underlying):
+            return float(MCX_MULTIPLIERS[underlying])
+    log.warning("no MCX contract multiplier for %s — pricing at 1.0 "
+                "(add it to MCX_MULTIPLIERS)", symbol)
+    return 1.0
+
 
 class PaperBrokerError(Exception):
     """A paper-broker refusal (unknown order, no price, bad request)."""
@@ -36,9 +84,10 @@ def _now_iso() -> str:
         microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def leg_charges(side: str, price: float, qty: int) -> float:
+def leg_charges(side: str, price: float, qty: int,
+                multiplier: float = 1.0) -> float:
     """Zerodha-style per-leg charges (the backtest's model)."""
-    turnover = price * qty
+    turnover = price * qty * multiplier
     brokerage = min(20.0, turnover * 0.0003)
     stt = turnover * 0.0002 if side == "SELL" else 0.0
     exch = turnover * 0.0000173
@@ -175,10 +224,12 @@ class PaperBrokerService:
         qty = int(req.get("quantity") or 0)
         product = str(req.get("product", "MARGIN")).upper()
         price = float(req.get("price") or 0.0) or self._price(user_id, symbol)
-        notional = price * qty
+        multiplier = contract_multiplier(symbol)
+        notional = price * qty * multiplier
         pct = MARGIN_PCT.get(product, 0.2)
         return {"totalMargin": round(notional * pct, 2),
-                "notional": round(notional, 2), "marginPct": pct}
+                "notional": round(notional, 2), "marginPct": pct,
+                "multiplier": multiplier}
 
     # --- internals -----------------------------------------------------------
     @staticmethod
@@ -191,19 +242,23 @@ class PaperBrokerService:
     def _fill(self, user_id: str, account: Dict[str, Any], order_id: str,
               tag: str, symbol: str, side: str, qty: int, product: str,
               price: float) -> Dict[str, Any]:
-        charges = leg_charges(side, price, qty)
+        multiplier = contract_multiplier(symbol)
+        charges = leg_charges(side, price, qty, multiplier)
         positions = account.setdefault("positions", {})
         pos = positions.get(symbol) or {"qty": 0, "avg_price": 0.0}
         signed = qty if side == "BUY" else -qty
+        # Cash moves by the CONTRACT value, not price × lots: for MCX one lot
+        # is 1,250 mmBtu (NATURALGAS), so a ₹1 move is ₹1,250 per lot.
+        value = price * qty * multiplier
 
         if side == "BUY":
-            account["cash"] = round(account["cash"] - price * qty - charges, 2)
+            account["cash"] = round(account["cash"] - value - charges, 2)
             total = pos["qty"] + qty
             pos["avg_price"] = round(
                 (pos["avg_price"] * pos["qty"] + price * qty) / total, 4)
             pos["qty"] = total
         else:
-            account["cash"] = round(account["cash"] + price * qty - charges, 2)
+            account["cash"] = round(account["cash"] + value - charges, 2)
             pos["qty"] += signed
         if pos["qty"] == 0:
             positions.pop(symbol, None)

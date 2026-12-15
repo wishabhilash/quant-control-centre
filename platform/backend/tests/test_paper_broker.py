@@ -89,6 +89,56 @@ def test_margin_is_notional_times_the_product_fraction(settings, fake_s3):
     assert fut["totalMargin"] == pytest.approx(812.5 * 0.2)
 
 
+def _mcx_service(settings, fake_s3, price=358.4):
+    store = PaperStore(storage=fake_s3, settings=settings)
+    ticks = FakeTickService({"MCX:NATURALGAS26DECFUT": {"ltp": price}})
+    return PaperBrokerService(settings, store=store, tick_service=ticks)
+
+
+def _mcx_order(**over):
+    body = {"symbol": "MCX:NATURALGAS26DECFUT", "side": "BUY", "quantity": 1,
+            "order_type": "MARKET", "price": 0.0, "product": "MARGIN",
+            "tag": "STR-010-20261215-0001"}
+    body.update(over)
+    return body
+
+
+def test_mcx_margin_applies_the_contract_multiplier(settings, fake_s3):
+    # 1 lot of NATURALGAS = 1,250 mmBtu; notional = 358.4 × 1,250, margin 20%.
+    svc = _mcx_service(settings, fake_s3)
+    out = svc.margin_required("u1", _mcx_order())
+    assert out["multiplier"] == 1250
+    assert out["notional"] == pytest.approx(358.4 * 1250)
+    assert out["totalMargin"] == pytest.approx(358.4 * 1250 * 0.2)
+
+
+def test_mcx_fill_moves_the_contract_value_not_the_lot_count(settings, fake_s3):
+    svc = _mcx_service(settings, fake_s3)
+    svc.place_order("u1", _mcx_order())
+    account = svc.store.get("u1")
+    # cash drops by the contract value (price × 1,250), not price × 1
+    spent = settings.paper_capital - account["cash"]
+    assert spent == pytest.approx(358.4 * 1250, rel=1e-3)
+    assert account["positions"]["MCX:NATURALGAS26DECFUT"]["qty"] == 1
+
+
+def test_equity_margin_is_unchanged_by_the_multiplier(settings, fake_s3):
+    svc = _service(settings, fake_s3)
+    out = svc.margin_required("u1", _order())
+    assert out["multiplier"] == 1.0
+    assert out["notional"] == pytest.approx(812.5)
+
+
+def test_contract_multiplier_uses_the_longest_prefix():
+    from app.services.paper_broker_service import contract_multiplier
+    assert contract_multiplier("MCX:NATURALGAS26DECFUT") == 1250
+    assert contract_multiplier("MCX:NATGASMINI26DECFUT") == 250
+    assert contract_multiplier("MCX:GOLDM26DECFUT") == 100      # not GOLD=1000
+    assert contract_multiplier("MCX:CRUDEOILM26DECFUT") == 10   # not CRUDEOIL=100
+    assert contract_multiplier("NSE:SBIN-EQ") == 1.0
+    assert contract_multiplier("MCX:UNKNOWN26DECFUT") == 1.0    # loud fallback
+
+
 def test_no_price_is_loud(settings, fake_s3):
     settings = settings.model_copy(update={"paper_price_wait_seconds": 0.2})
     store = PaperStore(storage=fake_s3, settings=settings)
