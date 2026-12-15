@@ -24,6 +24,8 @@ Design invariants (same as the rest of the lib):
 """
 from __future__ import annotations
 
+import os
+import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
@@ -33,6 +35,40 @@ __all__ = ["DataError", "DataClient", "FyersDataClient", "DhanDataClient",
 
 class DataError(Exception):
     """A market-data call failed — carries the broker's real verdict."""
+
+
+#: Broker data requests are throttled process-wide: Fyers allows ~10/s and a
+#: strategy fanning out over 70 symbols would otherwise be throttled. The
+#: limiter is a single monotonic timestamp (no locks) — the data client is
+#: called serially, so a plain global is exact.
+#:
+#: The interval is per strategy: ``config["data"]["rate_limit_interval"]``
+#: (seconds, default 0.3). Two strategies fetching at the same time share the
+#: account's broker limit, so each should set a conservative interval (e.g.
+#: 0.5–0.6) when they run concurrently.
+_DEFAULT_INTERVAL = float(os.environ.get("QUANT_DATA_INTERVAL_SEC", "0.3"))
+_next_allowed = 0.0
+
+
+def _throttle(interval: float) -> None:
+    global _next_allowed
+    now = time.monotonic()
+    if now < _next_allowed:
+        time.sleep(_next_allowed - now)
+        now = time.monotonic()
+    _next_allowed = now + max(interval, 0.0)
+
+
+def _interval_from(config: Optional[Dict[str, Any]]) -> Optional[float]:
+    """The per-strategy request interval from ``config["data"]`` (seconds)."""
+    data = (config or {}).get("data") or {}
+    value = data.get("rate_limit_interval")
+    return float(value) if value is not None else None
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return ("rate" in text and "limit" in text) or "too many requests" in text
 
 
 class DataClient(ABC):
@@ -45,6 +81,10 @@ class DataClient(ABC):
     Each broker implements the single-request primitive ``_history_once``."""
 
     name: str = "?"
+
+    #: Seconds between two broker requests (per strategy; see
+    #: ``config["data"]["rate_limit_interval"]``).
+    rate_interval: float = _DEFAULT_INTERVAL
 
     #: Max calendar days per request, by resolution family.
     CHUNK_DAYS_DAILY = 300
@@ -66,9 +106,19 @@ class DataClient(ABC):
         cursor = end
         while cursor >= start:
             chunk_start = max(cursor - _dt.timedelta(days=chunk), start)
-            candles.extend(self._history_once(
-                symbol, resolution, chunk_start.isoformat(),
-                cursor.isoformat()))
+            _throttle(self.rate_interval)
+            try:
+                candles.extend(self._history_once(
+                    symbol, resolution, chunk_start.isoformat(),
+                    cursor.isoformat()))
+            except Exception as exc:  # noqa: BLE001 — retry only throttles
+                if not _is_rate_limit(exc):
+                    raise
+                time.sleep(2.0)
+                _throttle(self.rate_interval)
+                candles.extend(self._history_once(
+                    symbol, resolution, chunk_start.isoformat(),
+                    cursor.isoformat()))
             cursor = chunk_start - _dt.timedelta(days=1)
         # dedupe by timestamp, chronological
         by_ts = {c[0]: c for c in candles}
@@ -95,17 +145,22 @@ class FyersDataClient(DataClient):
     name = "fyers"
     BASE = "https://api-t1.fyers.in/data"
 
-    def __init__(self, client_id: str, access_token: str, transport=None):
+    def __init__(self, client_id: str, access_token: str, transport=None,
+                 rate_interval: Optional[float] = None):
         if not client_id or not access_token:
             raise DataError(
                 "Fyers credentials missing — connect Fyers for the account")
         self.headers = {"Authorization": f"{client_id}:{access_token}"}
         self._transport = transport or self._requests_get
+        if rate_interval is not None:
+            self.rate_interval = float(rate_interval)
 
     @classmethod
-    def from_config(cls, section: Dict[str, Any]) -> "FyersDataClient":
+    def from_config(cls, section: Dict[str, Any],
+                    config: Optional[Dict[str, Any]] = None) -> "FyersDataClient":
         return cls(str(section.get("client_id", "")),
-                   str(section.get("access_token", "")))
+                   str(section.get("access_token", "")),
+                   rate_interval=_interval_from(config))
 
     @staticmethod
     def _requests_get(url: str, headers: Dict[str, str],
@@ -153,18 +208,23 @@ class DhanDataClient(DataClient):
     name = "dhan"
     BASE = "https://api.dhan.co/v2"
 
-    def __init__(self, client_id: str, access_token: str, transport=None):
+    def __init__(self, client_id: str, access_token: str, transport=None,
+                 rate_interval: Optional[float] = None):
         if not client_id or not access_token:
             raise DataError(
                 "Dhan credentials missing — connect Dhan for the account")
         self.client_id = client_id
         self.access_token = access_token
         self._transport = transport or self._requests_post
+        if rate_interval is not None:
+            self.rate_interval = float(rate_interval)
 
     @classmethod
-    def from_config(cls, section: Dict[str, Any]) -> "DhanDataClient":
+    def from_config(cls, section: Dict[str, Any],
+                    config: Optional[Dict[str, Any]] = None) -> "DhanDataClient":
         return cls(str(section.get("client_id", "")),
-                   str(section.get("access_token", "")))
+                   str(section.get("access_token", "")),
+                   rate_interval=_interval_from(config))
 
     @staticmethod
     def _requests_post(url: str, headers: Dict[str, str],
@@ -255,4 +315,4 @@ def Data(name: str, config: Optional[Dict[str, Any]] = None) -> DataClient:
         raise DataError(
             f"{name} is not connected for this account — connect it in the "
             f"Brokers tab (config['brokers']['{name}'] is missing)")
-    return DATA_CLIENTS[name].from_config(section)
+    return DATA_CLIENTS[name].from_config(section, config)

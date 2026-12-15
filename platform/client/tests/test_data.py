@@ -128,3 +128,35 @@ def test_history_paginates_long_ranges():
     assert len(calls) > 1                     # 90-day chunks for 5m data
     assert len(candles) == len(calls)         # one candle per chunk, deduped
     assert [c[0] for c in candles] == sorted(c[0] for c in candles)
+
+
+# --- per-strategy request interval -------------------------------------------
+def test_default_rate_interval_is_300ms():
+    client = Data("fyers", CONFIG)
+    assert client.rate_interval == pytest.approx(0.3)
+
+
+def test_rate_interval_comes_from_the_strategy_config():
+    cfg = dict(CONFIG, data={"rate_limit_interval": 0.6})
+    assert Data("fyers", cfg).rate_interval == pytest.approx(0.6)
+    assert Data("dhan", cfg).rate_interval == pytest.approx(0.6)
+
+
+def test_rate_interval_is_independent_per_client():
+    slow = Data("fyers", dict(CONFIG, data={"rate_limit_interval": 0.5}))
+    fast = Data("dhan", CONFIG)
+    assert slow.rate_interval == pytest.approx(0.5)
+    assert fast.rate_interval == pytest.approx(0.3)
+
+
+def test_history_throttles_between_chunks(monkeypatch):
+    """Two chunks → one throttle before each request (2 waits)."""
+    from quant_client import data as data_mod
+    waits = []
+    monkeypatch.setattr(data_mod, "_throttle", lambda interval: waits.append(interval))
+    t = FakeTransport({"s": "ok", "candles": [[1, 10, 11, 9, 10.5, 100]]})
+    client = FyersDataClient("C", "T", transport=t, rate_interval=0.4)
+    # a 200-day range at 90-day chunks = 3 requests
+    client.history("NSE:SBIN-EQ", "5", "2026-01-01", "2026-07-20")
+    assert len(waits) == len(t.calls) == 3
+    assert all(w == pytest.approx(0.4) for w in waits)
