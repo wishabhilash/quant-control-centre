@@ -54,6 +54,14 @@ function str(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : fallback;
 }
 
+/** The tick feed's `instrument.symbol` has no exchange prefix
+ *  ("NATURALGAS26DECFUT"); the position's symbol does ("MCX:NATURALGAS26DECFUT").
+ *  Match on the body so the LTP lookup hits. */
+function tickKey(symbol: string): string {
+  const i = symbol.indexOf(":");
+  return i >= 0 ? symbol.slice(i + 1) : symbol;
+}
+
 export function PositionsPanel() {
   const [mode, setMode] = useState<Mode>("all");
   const [liveRows, setLiveRows] = useState<Row[]>([]);
@@ -132,7 +140,7 @@ export function PositionsPanel() {
         const tick = data as TickEvent;
         const sym = tick.instrument?.symbol;
         if (typeof sym === "string" && sym && tick.ltp != null) {
-          ltpRef.current[sym] = tick.ltp;
+          ltpRef.current[tickKey(sym)] = tick.ltp;
           if (timer == null) timer = window.setTimeout(flush, 250);
         }
       } catch { /* ignore malformed frames */ }
@@ -156,7 +164,7 @@ export function PositionsPanel() {
   const shown = mode === "all" ? all : all.filter((r) => r.source === mode);
 
   const rows = shown.map((r) => {
-    const last = ltp[r.symbol];
+    const last = ltp[tickKey(r.symbol)];
     const mult = multiplierOf(r.symbol);
     const pts = last != null ? (last - r.avg_price) * Math.sign(r.qty) : null;
     const pnl = pts != null ? pts * Math.abs(r.qty) * mult : null;
