@@ -15,9 +15,9 @@ export class ErrorBoundary extends Component<
     return { error };
   }
 
-  componentDidCatch(error: Error) {
+  componentDidCatch(error: Error, info: { componentStack?: string }) {
     // eslint-disable-next-line no-console
-    console.error(`[${this.props.label ?? "panel"}] crashed:`, error);
+    console.error(`[${this.props.label ?? "panel"}] crashed:`, error, info.componentStack);
   }
 
   render() {
