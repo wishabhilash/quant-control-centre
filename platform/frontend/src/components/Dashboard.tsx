@@ -3,6 +3,7 @@ import { strategiesApi, systemApi, deployApi } from "../api/client";
 import type { HealthResponse, SchedulerStatus, StorageStatus, StrategyListResponse } from "../types/strategy";
 import { useApp } from "../store";
 import { PositionsPanel } from "./PositionsPanel";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 function StatCard({ label, value, tone = "idle" }: { label: string; value: number | string; tone?: string }) {
   return (
@@ -108,7 +109,9 @@ export function Dashboard() {
         </div>
       </div>
 
-      <PositionsPanel />
+      <ErrorBoundary label="Open positions">
+        <PositionsPanel />
+      </ErrorBoundary>
 
       <div className="panel p-4">
         <div className="text-sm font-medium mb-2">Upcoming scheduled triggers</div>

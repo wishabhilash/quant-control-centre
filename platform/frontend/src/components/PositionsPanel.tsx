@@ -59,14 +59,15 @@ export function PositionsPanel() {
           paperApi.account().catch(() => ({ positions: {} })),
         ]);
         if (cancelled) return;
-        const lr: Row[] = (Array.isArray(liveRes.positions) ? liveRes.positions : [])
-          .filter((p) => p && p.symbol && p.broker !== "paper")
-          .map((p) => ({ key: `${p.strategy_id}:${p.symbol}`, source: "live" as const,
+        const liveList = Array.isArray((liveRes as any)?.positions)
+          ? (liveRes as any).positions : [];
+        const paperMap = ((paper as any)?.positions || {}) as Record<string, { qty: number; avg_price: number }>;
+        const lr: Row[] = liveList
+          .filter((p: any) => p && p.symbol && p.broker !== "paper")
+          .map((p: any) => ({ key: `${p.strategy_id}:${p.symbol}`, source: "live" as const,
                          strategy: p.strategy_name, symbol: p.symbol,
                          qty: p.qty, avg_price: p.avg_price }));
-        const pr: Row[] = Object.entries(
-          (paper.positions || {}) as Record<string, { qty: number; avg_price: number }>,
-        )
+        const pr: Row[] = Object.entries(paperMap)
           .filter(([symbol, p]) => Boolean(symbol) && Boolean(p))
           .map(([symbol, p]) => ({
             key: `paper:${symbol}`, source: "paper" as const,
