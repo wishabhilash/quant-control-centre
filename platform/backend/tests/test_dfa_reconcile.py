@@ -217,3 +217,30 @@ def test_dhan_strategy_flag_is_left_to_the_operator(settings, strategy_service):
     assert out["reconcile_resolved"] is False
     state = json.loads(_state_path(settings, doc.strategy_id).read_text())
     assert state["needs_reconcile"] is True
+
+
+def test_missing_paper_passbook_reconstructs_the_position(settings, strategy_service):
+    """A fresh passbook with paper fills must rebuild the open position
+    (qty + reserve), not reset it to empty — otherwise the Funds tab shows
+    Reserved ₹0 while a position is open."""
+    import datetime as _dt
+    doc = _paper_strategy(strategy_service)
+    today = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    account = {
+        "positions": {"MCX:NATURALGAS26DECFUT": {"qty": 1}},
+        "trades": [{"tag": f"{doc.strategy_id}-20261216-0001",
+                    "symbol": "MCX:NATURALGAS26DECFUT", "side": "BUY",
+                    "quantity": 1, "price": 358.9, "charges": 42.26, "ts": today}],
+    }
+    svc = _paper_service(settings, strategy_service, account)
+
+    out = svc.reconcile_strategy(doc)
+
+    assert out["status"] == "needs_reconcile"
+    assert out["reconstructed"] == 1
+    state = json.loads(_state_path(settings, doc.strategy_id).read_text())
+    pos = state["positions"]["MCX:NATURALGAS26DECFUT"]
+    assert pos["qty"] == 1
+    assert pos["avg_price"] == 358.9
+    # reserve = 358.9 × 1 × 1250 × 0.20 = 89,725
+    assert pos["reserve"] == pytest.approx(89725.0, rel=1e-3)

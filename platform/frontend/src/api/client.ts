@@ -331,6 +331,11 @@ export const strategiesApi = {
         ...(params.query ? { query: params.query } : {}),
       })}`),
   get: (id: string) => request<StrategyDocument>(`/strategies/${id}`),
+  /** Open positions across the caller's strategies (from the DFA passbooks). */
+  positions: () =>
+    request<{ positions: Array<{ strategy_id: string; strategy_name: string;
+      broker: string; symbol: string; qty: number; avg_price: number;
+      reserve: number }> }>(`/strategies/positions`),
   /** The workspace header's update signals: saved-vs-deployed divergence
    *  and, for a followed copy, whether the leader has published changes. */
   reconcileFunds: (id: string) =>

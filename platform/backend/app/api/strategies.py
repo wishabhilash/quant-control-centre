@@ -135,6 +135,38 @@ def create_strategy(req: StrategyCreate, principal: Principal = Depends(get_curr
     return svc.create(req, owner_id=None if principal.is_admin else principal.user_id)
 
 
+@router.get("/positions")
+def live_positions(principal: Principal = Depends(get_current_user),
+                   svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """Open positions across the caller's strategies (from the DFA passbooks).
+
+    The Funds tab is per-strategy; this is the cross-strategy view the
+    Dashboard's Positions panel uses. Symbols are platform notation, so the
+    frontend can mark them to the live tick feed directly."""
+    import json
+
+    out = []
+    for doc in svc.list(principal=principal, page_size=1000).strategies:
+        path = (svc.settings.strategies_dir_path() / doc.strategy_id
+                / "dfa_state.json")
+        if not path.exists():
+            continue
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for sym, pos in (state.get("positions") or {}).items():
+            qty = int(pos.get("qty", 0) or 0)
+            if qty == 0:
+                continue
+            out.append({"strategy_id": doc.strategy_id, "strategy_name": doc.name,
+                        "broker": doc.order_broker,
+                        "symbol": sym, "qty": qty,
+                        "avg_price": float(pos.get("avg_price", 0.0) or 0.0),
+                        "reserve": float(pos.get("reserve", 0.0) or 0.0)})
+    return {"positions": out}
+
+
 @router.get("/{strategy_id}", response_model=StrategyDocument)
 def get_strategy(strategy_id: str, response: Response,
                  principal: Principal = Depends(get_current_user),

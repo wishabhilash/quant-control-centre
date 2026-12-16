@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { strategiesApi, systemApi, deployApi } from "../api/client";
 import type { HealthResponse, SchedulerStatus, StorageStatus, StrategyListResponse } from "../types/strategy";
 import { useApp } from "../store";
+import { PositionsPanel } from "./PositionsPanel";
 
 function StatCard({ label, value, tone = "idle" }: { label: string; value: number | string; tone?: string }) {
   return (
@@ -106,6 +107,8 @@ export function Dashboard() {
           {scheduler && <div className="mono mt-2 text-slate-400">{scheduler.managed_schedule_count} managed</div>}
         </div>
       </div>
+
+      <PositionsPanel />
 
       <div className="panel p-4">
         <div className="text-sm font-medium mb-2">Upcoming scheduled triggers</div>

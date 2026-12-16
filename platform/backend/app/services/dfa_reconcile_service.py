@@ -98,19 +98,25 @@ class DfaReconcileService:
         if state is None:
             if not fills:
                 return {"strategy_id": sid, "status": "no_state"}
-            # the passbook is gone but the broker shows fills: NEVER trade on
-            # a fresh passbook that forgot open positions
+            # The passbook is gone but the broker shows fills. Reconstruct the
+            # open positions from the broker (qty + average entry + reserve) so
+            # the DFA does not forget them — then still flag for operator review.
+            positions = self._reconstruct_positions(doc, fills)
             self._write_state(state_path, {
                 "strategy_id": sid, "capital": float(doc.allocation),
-                "balance": float(doc.allocation), "positions": {},
+                "balance": round(float(doc.allocation) - charges, 2),
+                "positions": positions,
                 "last_folded_date": today, "seen_tags": [],
                 "needs_reconcile": True,
                 "needs_reconcile_reason":
-                    f"{len(fills)} attributed fill(s) today with no passbook",
+                    f"{len(fills)} attributed fill(s) today with no passbook "
+                    f"(positions reconstructed from the broker)",
             })
             log.error("DFA passbook missing for %s with %d fill(s) today — "
-                      "marked needs_reconcile", sid, len(fills))
-            return {"strategy_id": sid, "status": "needs_reconcile"}
+                      "reconstructed %d position(s), marked needs_reconcile",
+                      sid, len(fills), len(positions))
+            return {"strategy_id": sid, "status": "needs_reconcile",
+                    "reconstructed": len(positions)}
 
         # 1) fold the day's exact charges (once per day)
         folded = False
@@ -183,6 +189,32 @@ class DfaReconcileService:
         account = store.get(doc.owner_id or "")
         return {sym: int(pos.get("qty", 0))
                 for sym, pos in (account.get("positions") or {}).items()}
+
+    def _reconstruct_positions(self, doc, fills: List[dict]) -> Dict[str, dict]:
+        """Rebuild open positions from the broker's fills (fresh passbook).
+
+        Paper only: its symbols are the platform notation, so the broker's
+        positions map directly. The reserve is the paper broker's own margin
+        (notional × MARGIN_PCT), the same number the strategy would have booked.
+        """
+        if doc.order_broker != "paper":
+            return {}
+        from app.services.paper_broker_service import MARGIN_PCT, contract_multiplier
+
+        positions: Dict[str, dict] = {}
+        for sym, qty in self._paper_positions(doc).items():
+            if qty == 0:
+                continue
+            sym_fills = [f for f in fills if f.get("symbol") == sym]
+            total_qty = sum(abs(int(f.get("quantity") or 0)) for f in sym_fills)
+            avg_price = (sum(float(f.get("price") or 0.0) * abs(int(f.get("quantity") or 0))
+                             for f in sym_fills) / total_qty) if total_qty else 0.0
+            multiplier = contract_multiplier(sym)
+            reserve = round(avg_price * abs(qty) * multiplier
+                            * MARGIN_PCT.get("MARGIN", 0.2), 2)
+            positions[sym] = {"qty": int(qty), "avg_price": round(avg_price, 4),
+                              "reserve": reserve, "multiplier": multiplier}
+        return positions
 
     @staticmethod
     def _book_positions(state: dict) -> Dict[str, int]:

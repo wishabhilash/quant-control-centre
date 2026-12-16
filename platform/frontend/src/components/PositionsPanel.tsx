@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from "react";
+import { paperApi, strategiesApi, ticksApi, ticksStreamUrl } from "../api/client";
+import type { TickEvent } from "../types/strategy";
+
+/**
+ * Live positions, marked to the WebSocket tick stream.
+ *
+ * The Funds tab is the DFA's *realized* ledger (updated on fills). This panel
+ * is the *unrealized* view: it reads the open positions (live strategies from
+ * their DFA passbooks, paper from the paper broker) and marks them to the live
+ * LTP from the account's tick feed. It subscribes the position symbols under
+ * the `dashboard` consumer and releases them on unmount.
+ */
+
+// MCX contract multipliers (units per lot) — mirrors the backend map.
+const MULTIPLIERS: Record<string, number> = {
+  NATURALGAS: 1250, NATGASMINI: 250, CRUDEOIL: 100, CRUDEOILM: 10,
+  GOLD: 1000, GOLDM: 100, SILVER: 30, SILVERM: 5, SILVERMIC: 1,
+  COPPER: 2500, ZINC: 5000, ALUMINIUM: 5000, LEAD: 5000, NICKEL: 1500,
+};
+
+function multiplierOf(symbol: string): number {
+  if (!symbol.toUpperCase().startsWith("MCX:")) return 1;
+  const body = symbol.split(":", 1)[1].toUpperCase();
+  for (const key of Object.keys(MULTIPLIERS).sort((a, b) => b.length - a.length)) {
+    if (body.startsWith(key)) return MULTIPLIERS[key];
+  }
+  return 1;
+}
+
+type Mode = "all" | "live" | "paper";
+
+interface Row {
+  key: string;
+  source: "live" | "paper";
+  strategy: string;
+  symbol: string;
+  qty: number;
+  avg_price: number;
+}
+
+export function PositionsPanel() {
+  const [mode, setMode] = useState<Mode>("all");
+  const [liveRows, setLiveRows] = useState<Row[]>([]);
+  const [paperRows, setPaperRows] = useState<Row[]>([]);
+  const [ltp, setLtp] = useState<Record<string, number>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const ltpRef = useRef<Record<string, number>>({});
+
+  // 1) load both sources, then subscribe the union of their symbols
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [liveRes, paper] = await Promise.all([
+          strategiesApi.positions().catch(() => ({ positions: [] })),
+          paperApi.account().catch(() => ({ positions: {} })),
+        ]);
+        if (cancelled) return;
+        const lr: Row[] = (liveRes.positions || [])
+          .filter((p) => p.broker !== "paper")
+          .map((p) => ({ key: `${p.strategy_id}:${p.symbol}`, source: "live" as const,
+                         strategy: p.strategy_name, symbol: p.symbol,
+                         qty: p.qty, avg_price: p.avg_price }));
+        const pr: Row[] = Object.entries(
+          (paper.positions || {}) as Record<string, { qty: number; avg_price: number }>,
+        )
+          .map(([symbol, p]) => ({
+            key: `paper:${symbol}`, source: "paper" as const,
+            strategy: "paper", symbol, qty: p.qty, avg_price: p.avg_price,
+          }))
+          .filter((r) => r.qty !== 0);
+        setLiveRows(lr);
+        setPaperRows(pr);
+        const symbols = Array.from(new Set([...lr, ...pr].map((r) => r.symbol)));
+        if (symbols.length) {
+          await ticksApi.subscribe("fyers", symbols).catch(() => undefined);
+        }
+      } catch (e: any) {
+        if (!cancelled) setErr(e?.message ?? "failed to load positions");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // 2) consume the live tick stream; throttle re-renders to 250 ms
+  useEffect(() => {
+    const ws = new WebSocket(ticksStreamUrl("fyers"));
+    wsRef.current = ws;
+    let timer: number | null = null;
+    const flush = () => { setLtp({ ...ltpRef.current }); timer = null; };
+    ws.onopen = () => setLive(true);
+    ws.onclose = () => setLive(false);
+    ws.onerror = () => setLive(false);
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.type !== "tick") return;
+        const tick = data as TickEvent;
+        const sym = tick.instrument?.symbol;
+        if (sym && tick.ltp != null) {
+          ltpRef.current[sym] = tick.ltp;
+          if (timer == null) timer = window.setTimeout(flush, 250);
+        }
+      } catch { /* ignore malformed frames */ }
+    };
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+      ws.close();
+      wsRef.current = null;
+    };
+  }, []);
+
+  // 3) release the claims on unmount
+  useEffect(() => {
+    return () => {
+      const symbols = Array.from(new Set([...liveRows, ...paperRows].map((r) => r.symbol)));
+      if (symbols.length) ticksApi.unsubscribe("fyers", symbols).catch(() => undefined);
+    };
+  }, [liveRows, paperRows]);
+
+  const all = [...liveRows, ...paperRows];
+  const shown = mode === "all" ? all : all.filter((r) => r.source === mode);
+
+  const rows = shown.map((r) => {
+    const last = ltp[r.symbol];
+    const mult = multiplierOf(r.symbol);
+    const pts = last != null ? (last - r.avg_price) * Math.sign(r.qty) : null;
+    const pnl = pts != null ? pts * Math.abs(r.qty) * mult : null;
+    const pct = last != null ? (last / r.avg_price - 1) * 100 * Math.sign(r.qty) : null;
+    return { ...r, last, pts, pnl, pct };
+  });
+  const totalPnl = rows.reduce((s, r) => s + (r.pnl ?? 0), 0);
+
+  const tab = (m: Mode, label: string) => (
+    <button
+      className={`px-2 py-0.5 rounded text-xs ${mode === m ? "bg-white/15 text-white" : "text-slate-400 hover:text-white"}`}
+      onClick={() => setMode(m)}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="panel p-4">
+      <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center gap-3">
+          <div className="text-sm font-medium">Open positions</div>
+          <div className="flex items-center gap-1">
+            {tab("all", "All")}
+            {tab("live", "Live")}
+            {tab("paper", "Paper")}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <span className={`badge ${live ? "badge-ok" : "badge-warn"}`}>
+            {live ? "live" : "connecting"}
+          </span>
+          {rows.length > 0 && (
+            <span className={`mono ${totalPnl < 0 ? "text-red-400" : "text-green-400"}`}>
+              {rows.length} pos · unrealized {totalPnl >= 0 ? "+" : ""}₹
+              {totalPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {err && <div className="badge badge-err mb-2">{err}</div>}
+
+      {rows.length === 0 ? (
+        <div className="text-sm text-slate-500">
+          No open {mode === "all" ? "" : mode} positions
+        </div>
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-slate-400 border-b border-border/50">
+              <th className="py-1">Source</th>
+              <th className="py-1">Strategy</th>
+              <th className="py-1">Symbol</th>
+              <th className="py-1 text-right">Qty</th>
+              <th className="py-1 text-right">Avg</th>
+              <th className="py-1 text-right">LTP</th>
+              <th className="py-1 text-right">Pts</th>
+              <th className="py-1 text-right">Unrealized</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="border-b border-border/30">
+                <td className="py-1">
+                  <span className={`badge ${r.source === "live" ? "badge-ok" : "badge-idle"}`}>
+                    {r.source}
+                  </span>
+                </td>
+                <td className="py-1 text-slate-400">{r.strategy}</td>
+                <td className="py-1 mono">{r.symbol}</td>
+                <td className="py-1 text-right mono">{r.qty}</td>
+                <td className="py-1 text-right mono">{r.avg_price.toFixed(2)}</td>
+                <td className="py-1 text-right mono">{r.last != null ? r.last.toFixed(2) : "—"}</td>
+                <td className={`py-1 text-right mono ${r.pts != null && r.pts < 0 ? "text-red-400" : "text-green-400"}`}>
+                  {r.pts != null ? r.pts.toFixed(2) : "—"}
+                </td>
+                <td className={`py-1 text-right mono ${r.pnl != null && r.pnl < 0 ? "text-red-400" : "text-green-400"}`}>
+                  {r.pnl != null
+                    ? `${r.pnl >= 0 ? "+" : ""}₹${r.pnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })} (${r.pct!.toFixed(2)}%)`
+                    : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-border/50 text-xs">
+              <td className="py-1 text-slate-400" colSpan={7}>
+                Total ({rows.length} position{rows.length === 1 ? "" : "s"})
+              </td>
+              <td className={`py-1 text-right mono ${totalPnl < 0 ? "text-red-400" : "text-green-400"}`}>
+                {totalPnl >= 0 ? "+" : ""}₹{totalPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      )}
+      <div className="text-xs text-slate-500 mt-2">
+        Marked to the live tick feed. The Funds tab stays the realized ledger.
+      </div>
+    </div>
+  );
+}
