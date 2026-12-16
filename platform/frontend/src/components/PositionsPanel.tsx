@@ -198,15 +198,15 @@ export function PositionsPanel() {
                 </td>
                 <td className="py-1 text-slate-400">{r.strategy}</td>
                 <td className="py-1 mono">{r.symbol}</td>
-                <td className="py-1 text-right mono">{r.qty}</td>
-                <td className="py-1 text-right mono">{r.avg_price.toFixed(2)}</td>
+                <td className="py-1 text-right mono">{r.qty ?? 0}</td>
+                <td className="py-1 text-right mono">{(r.avg_price ?? 0).toFixed(2)}</td>
                 <td className="py-1 text-right mono">{r.last != null ? r.last.toFixed(2) : "—"}</td>
                 <td className={`py-1 text-right mono ${r.pts != null && r.pts < 0 ? "text-red-400" : "text-green-400"}`}>
                   {r.pts != null ? r.pts.toFixed(2) : "—"}
                 </td>
                 <td className={`py-1 text-right mono ${r.pnl != null && r.pnl < 0 ? "text-red-400" : "text-green-400"}`}>
                   {r.pnl != null
-                    ? `${r.pnl >= 0 ? "+" : ""}₹${r.pnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })} (${r.pct!.toFixed(2)}%)`
+                    ? `${r.pnl >= 0 ? "+" : ""}₹${r.pnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })} (${(r.pct ?? 0).toFixed(2)}%)`
                     : "—"}
                 </td>
               </tr>
