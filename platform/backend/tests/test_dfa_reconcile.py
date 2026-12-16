@@ -52,7 +52,7 @@ def _strategy(strategy_service, allocation=200000.0):
 
 
 def _state_path(settings, sid):
-    return settings.strategies_dir_path() / sid / "dfa_state.json"
+    return settings.dfa_state_path(sid)
 
 
 def _write_state(settings, sid, **over):

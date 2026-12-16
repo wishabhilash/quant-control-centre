@@ -257,8 +257,7 @@ class StrategyService:
     def _dfa_available(self, strategy_id: str) -> Optional[float]:
         """The passbook's remaining allocation (None when no passbook yet)."""
         import json
-        path = (self.settings.strategies_dir_path() / strategy_id
-                / "dfa_state.json")
+        path = self.settings.dfa_state_path(strategy_id)
         if not path.exists():
             return None
         try:

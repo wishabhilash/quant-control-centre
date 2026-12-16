@@ -195,7 +195,7 @@ def test_reconcile_folds_the_paper_tradebook(settings, strategy_service,
     svc = _service(settings, fake_s3)
     svc.place_order("u1", _order(tag=f"{doc.strategy_id}-20261212-0001"))
 
-    state_path = settings.strategies_dir_path() / doc.strategy_id / "dfa_state.json"
+    state_path = settings.dfa_state_path(doc.strategy_id)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text('{"balance": 200000.0, "positions": {}, '
                           '"last_folded_date": "2000-01-01", "seen_tags": []}')
@@ -243,6 +243,43 @@ def test_trades_and_paper_account_endpoints(settings, strategy_service,
                                    svc=strategy_service)["paper"]
     assert paper["cash"] < paper["capital"]
     assert paper["positions"]["NSE:SBIN-EQ"]["qty"] == 1
+
+
+def test_funds_paper_branch_reports_the_open_reserve(settings,
+                                                     strategy_service,
+                                                     fake_s3):
+    """Regression: the paper branch hard-coded ``reserved: 0.0`` — the Funds
+    tab showed a flat zero while a position was open. The reserve must be the
+    open positions' margin (notional × MARGIN_PCT), both in the final state
+    and in the equity series."""
+    import json
+    from app.api.strategies import strategy_funds
+
+    doc = strategy_service.create(
+        __import__("app.models.strategy", fromlist=["StrategyCreate"]).StrategyCreate(
+            name="BTST", allocation=200000.0, order_broker="paper",
+            files={"main.py": "x=1"}), owner_id="u1")
+    svc = _service(settings, fake_s3)
+    svc.place_order("u1", _order(tag=f"{doc.strategy_id}-20261212-0001",
+                                 product="MARGIN"))
+
+    # The DFA's passbook lives next to the runtime config, not at the root.
+    state_path = settings.dfa_state_path(doc.strategy_id)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({
+        "strategy_id": doc.strategy_id, "capital": 200000.0,
+        "balance": 200000.0,
+        "positions": {"NSE:SBIN-EQ": {"qty": 1, "avg_price": 812.5,
+                                      "reserve": 162.5, "multiplier": 1.0}},
+        "last_folded_date": "2026-12-16", "seen_tags": [],
+    }))
+
+    out = strategy_funds(doc.strategy_id, principal=Principal("u1", "m1"),
+                         svc=strategy_service)
+
+    assert out["state"]["reserved"] == 162.5
+    assert out["state"]["equity"][-1]["reserved"] == 162.5
+    assert out["state"]["available"] == round(out["state"]["balance"] - 162.5, 2)
 
 
 def test_live_strategies_have_no_paper_views(settings, strategy_service):

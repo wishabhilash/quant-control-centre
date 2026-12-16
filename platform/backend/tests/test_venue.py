@@ -42,7 +42,7 @@ def _strategy(strategy_service, venue="paper"):
 
 def test_go_live_archives_the_paper_passbook(settings, strategy_service):
     doc = _strategy(strategy_service, "paper")
-    state = settings.strategies_dir_path() / doc.strategy_id / "dfa_state.json"
+    state = settings.dfa_state_path(doc.strategy_id)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"balance": 210000.0}))
 
@@ -107,7 +107,7 @@ def test_allocation_change_archives_the_passbook(settings, strategy_service):
     from app.models.strategy import StrategyUpdate
 
     doc = _strategy(strategy_service, "paper")
-    state = settings.strategies_dir_path() / doc.strategy_id / "dfa_state.json"
+    state = settings.dfa_state_path(doc.strategy_id)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"balance": 210000.0}))
 
@@ -124,7 +124,7 @@ def test_same_allocation_does_not_archive(settings, strategy_service):
     from app.models.strategy import StrategyUpdate
 
     doc = _strategy(strategy_service, "paper")
-    state = settings.strategies_dir_path() / doc.strategy_id / "dfa_state.json"
+    state = settings.dfa_state_path(doc.strategy_id)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"balance": 210000.0}))
 

@@ -147,8 +147,7 @@ def live_positions(principal: Principal = Depends(get_current_user),
 
     out = []
     for doc in svc.list(principal=principal, page_size=1000).strategies:
-        path = (svc.settings.strategies_dir_path() / doc.strategy_id
-                / "dfa_state.json")
+        path = svc.settings.dfa_state_path(doc.strategy_id)
         if not path.exists():
             continue
         try:
@@ -219,8 +218,7 @@ def update_strategy(strategy_id: str, patch: StrategyUpdate,
                         f"a trade is open ({active.get('fyers_symbol')} — "
                         f"{active.get('status')}) — close it before changing "
                         "the allocation")
-            state_path = (svc.settings.strategies_dir_path() / strategy_id
-                          / "dfa_state.json")
+            state_path = svc.settings.dfa_state_path(strategy_id)
             if state_path.exists():
                 state_path.replace(state_path.with_name(
                     f"dfa_state.alloc-{int(float(existing.allocation or 0))}.bak"))
@@ -280,8 +278,7 @@ def strategy_funds(strategy_id: str,
     except StrategyServiceError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
                             else status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    path = (svc.settings.strategies_dir_path() / strategy_id
-            / "dfa_state.json")
+    path = svc.settings.dfa_state_path(strategy_id)
     state = None
     if path.exists():
         try:
@@ -294,6 +291,8 @@ def strategy_funds(strategy_id: str,
     # always matches the trades below it.
     if doc.order_broker == "paper":
         from app.storage.paper_store import PaperStore
+        from app.services.paper_broker_service import (MARGIN_PCT,
+                                                       contract_multiplier)
         account = PaperStore(storage=svc.store.storage,
                              settings=svc.settings).get(doc.owner_id or "")
         prefix = f"{strategy_id}-"
@@ -306,6 +305,17 @@ def strategy_funds(strategy_id: str,
             cash = capital
             held: dict = {}       # symbol -> signed qty
             last_price: dict = {}  # symbol -> latest fill price
+            margin_pct = MARGIN_PCT.get("MARGIN", 0.2)
+
+            def _reserved() -> float:
+                # The margin the open positions tie up — the SAME number the
+                # DFA books (notional × margin pct), so the chart's reserved
+                # line matches the Funds tab instead of a flat zero.
+                return round(sum(
+                    abs(q) * last_price.get(sym, 0.0)
+                    * contract_multiplier(sym) * margin_pct
+                    for sym, q in held.items() if q), 2)
+
             equity = [{"ts": fills[0].get("ts"), "balance": round(capital, 2),
                        "reserved": 0.0, "available": round(capital, 2)}]
             for t in fills:
@@ -313,24 +323,31 @@ def strategy_funds(strategy_id: str,
                 price = float(t.get("price") or 0.0)
                 charges = float(t.get("charges") or 0.0)
                 symbol = str(t.get("symbol", ""))
+                multiplier = contract_multiplier(symbol)
+                # Cash moves by the CONTRACT value (MCX: one lot is 1,250
+                # mmBtu, so a ₹1 move is ₹1,250 per lot), exactly as the
+                # paper broker books it.
                 if t.get("side") == "BUY":
-                    cash -= price * qty + charges
+                    cash -= price * qty * multiplier + charges
                     held[symbol] = held.get(symbol, 0) + qty
                 else:
-                    cash += price * qty - charges
+                    cash += price * qty * multiplier - charges
                     held[symbol] = held.get(symbol, 0) - qty
                 last_price[symbol] = price
                 # MARK-TO-MARKET: equity = cash + the open positions' value at
                 # the latest price. A buy converts cash into a position (no
                 # sawtooth); only P&L and charges move the curve.
-                mtm = sum(q * last_price[sym] for sym, q in held.items() if q)
+                mtm = sum(q * last_price[sym] * contract_multiplier(sym)
+                          for sym, q in held.items() if q)
+                reserved = _reserved()
                 equity.append({"ts": t.get("ts"),
                                "balance": round(cash + mtm, 2),
-                               "reserved": 0.0,
-                               "available": round(cash + mtm, 2)})
+                               "reserved": reserved,
+                               "available": round(cash + mtm - reserved, 2)})
             final = equity[-1]["balance"]
             state = {
-                "balance": final, "reserved": 0.0, "available": final,
+                "balance": final, "reserved": equity[-1]["reserved"],
+                "available": equity[-1]["available"],
                 "positions": (state or {}).get("positions") or {},
                 "equity": equity,
                 "needs_reconcile": bool((state or {}).get("needs_reconcile")),
@@ -342,8 +359,14 @@ def strategy_funds(strategy_id: str,
         return {"strategy_id": strategy_id, "allocation": doc.allocation,
                 "state": None}
     positions = state.get("positions") or {}
-    reserved = round(sum(float(p.get("reserve", 0.0))
-                         for p in positions.values()), 2)
+    if positions:
+        reserved = round(sum(float(p.get("reserve", 0.0))
+                             for p in positions.values()), 2)
+    else:
+        # No passbook positions (a fresh/missing passbook): the paper branch
+        # already derived the reserve from the tradebook — use it rather than
+        # reporting a misleading zero.
+        reserved = round(float(state.get("reserved", 0.0)), 2)
     balance = float(state.get("balance", 0.0))
     return {"strategy_id": strategy_id, "allocation": doc.allocation,
             "state": {"balance": balance, "reserved": reserved,
@@ -378,8 +401,7 @@ def clear_reconcile_flag(strategy_id: str,
     import json
     from app.core.config import get_settings
 
-    path = (svc.settings.strategies_dir_path() / strategy_id
-            / "dfa_state.json")
+    path = svc.settings.dfa_state_path(strategy_id)
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "no passbook for this strategy")
@@ -429,8 +451,7 @@ def _apply_order_broker_change(svc, brokers, doc, target: str) -> None:
                 status.HTTP_409_CONFLICT,
                 f"a trade is open ({active.get('fyers_symbol')} — "
                 f"{active.get('status')}) — close it before switching broker")
-    state_path = (svc.settings.strategies_dir_path() / doc.strategy_id
-                  / "dfa_state.json")
+    state_path = svc.settings.dfa_state_path(doc.strategy_id)
     if state_path.exists():
         state_path.replace(state_path.with_name(
             f"dfa_state.{doc.order_broker}.bak"))

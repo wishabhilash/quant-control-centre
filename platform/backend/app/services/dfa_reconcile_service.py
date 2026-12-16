@@ -34,7 +34,6 @@ from app.services.strategy_service import StrategyService
 
 log = get_logger("services.dfa_reconcile")
 
-STATE_FILE = "dfa_state.json"
 #: The charge fields Dhan reports per fill (all rupees).
 CHARGE_FIELDS = ("brokerageCharges", "sebiTax", "stt", "serviceTax",
                  "exchangeTransactionCharges", "stampDuty")
@@ -278,7 +277,10 @@ class DfaReconcileService:
 
     # --- state ---------------------------------------------------------------
     def _state_path(self, sid: str) -> Path:
-        return self.settings.strategies_dir_path() / sid / STATE_FILE
+        # The strategy process writes the passbook next to its runtime config
+        # (``.venv/share/``) — the same file the Funds tab reads. Never the
+        # strategy root (a deploy would delete it, and the DFA never wrote it).
+        return self.settings.dfa_state_path(sid)
 
     @staticmethod
     def _load_state(path: Path) -> Optional[dict]:

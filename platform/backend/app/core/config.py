@@ -242,6 +242,18 @@ class Settings(BaseSettings):
         self._resolve_dirs()
         return self.strategies_dir
 
+    def dfa_state_path(self, strategy_id: str) -> Path:
+        """The strategy's DFA passbook (``dfa_state.json``).
+
+        The strategy process writes it next to its runtime config
+        (``{strategy_dir}/.venv/share/``) — the one directory a deploy
+        preserves (``.venv`` is reserved). The platform must read the SAME
+        file: reading the strategy root silently missed every passbook, so
+        the Funds tab showed ``reserved ₹0`` while a position was open.
+        """
+        return (self.strategies_dir_path() / strategy_id
+                / ".venv" / "share" / "dfa_state.json")
+
     def locks_dir_path(self) -> Path:
         self._resolve_dirs()
         return self.locks_dir
