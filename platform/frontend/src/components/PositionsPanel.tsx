@@ -25,7 +25,9 @@ const MULTIPLIERS: Record<string, number> = {
 function multiplierOf(symbol: unknown): number {
   if (typeof symbol !== "string" || !symbol) return 1;
   if (!symbol.toUpperCase().startsWith("MCX:")) return 1;
-  const body = symbol.split(":", 1)[1].toUpperCase();
+  // NB: JS split's limit is the max ELEMENTS (not splits), so `split(":", 1)`
+  // returns ["MCX"] and [1] is undefined. Use 2 to keep the body.
+  const body = symbol.split(":", 2)[1].toUpperCase();
   for (const key of Object.keys(MULTIPLIERS).sort((a, b) => b.length - a.length)) {
     if (body.startsWith(key)) return MULTIPLIERS[key];
   }
