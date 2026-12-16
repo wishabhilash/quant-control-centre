@@ -8,8 +8,11 @@ import type { TickEvent } from "../types/strategy";
  * The Funds tab is the DFA's *realized* ledger (updated on fills). This panel
  * is the *unrealized* view: it reads the open positions (live strategies from
  * their DFA passbooks, paper from the paper broker) and marks them to the live
- * LTP from the account's tick feed. It subscribes the position symbols under
- * the `dashboard` consumer and releases them on unmount.
+ * LTP from the account's tick feed.
+ *
+ * Every external value is treated as untrusted: the API can return `[]`, a
+ * 403 (operator token has no paper account), or a row missing a field. None of
+ * those may crash the panel.
  */
 
 // MCX contract multipliers (units per lot) — mirrors the backend map.
@@ -19,8 +22,9 @@ const MULTIPLIERS: Record<string, number> = {
   COPPER: 2500, ZINC: 5000, ALUMINIUM: 5000, LEAD: 5000, NICKEL: 1500,
 };
 
-function multiplierOf(symbol: string | null | undefined): number {
-  if (!symbol || !symbol.toUpperCase().startsWith("MCX:")) return 1;
+function multiplierOf(symbol: unknown): number {
+  if (typeof symbol !== "string" || !symbol) return 1;
+  if (!symbol.toUpperCase().startsWith("MCX:")) return 1;
   const body = symbol.split(":", 1)[1].toUpperCase();
   for (const key of Object.keys(MULTIPLIERS).sort((a, b) => b.length - a.length)) {
     if (body.startsWith(key)) return MULTIPLIERS[key];
@@ -37,6 +41,15 @@ interface Row {
   symbol: string;
   qty: number;
   avg_price: number;
+}
+
+function num(v: unknown): number {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function str(v: unknown, fallback = ""): string {
+  return typeof v === "string" ? v : fallback;
 }
 
 export function PositionsPanel() {
@@ -56,24 +69,38 @@ export function PositionsPanel() {
       try {
         const [liveRes, paper] = await Promise.all([
           strategiesApi.positions().catch(() => ({ positions: [] })),
+          // A 403 here is expected for the operator token (no paper account).
           paperApi.account().catch(() => ({ positions: {} })),
         ]);
         if (cancelled) return;
+
         const liveList = Array.isArray((liveRes as any)?.positions)
           ? (liveRes as any).positions : [];
-        const paperMap = ((paper as any)?.positions || {}) as Record<string, { qty: number; avg_price: number }>;
         const lr: Row[] = liveList
-          .filter((p: any) => p && p.symbol && p.broker !== "paper")
-          .map((p: any) => ({ key: `${p.strategy_id}:${p.symbol}`, source: "live" as const,
-                         strategy: p.strategy_name, symbol: p.symbol,
-                         qty: p.qty, avg_price: p.avg_price }));
+          .filter((p: any) => p && typeof p.symbol === "string" && p.symbol
+                              && p.broker !== "paper")
+          .map((p: any) => ({
+            key: `${str(p.strategy_id)}:${p.symbol}`,
+            source: "live" as const,
+            strategy: str(p.strategy_name, "—"),
+            symbol: p.symbol,
+            qty: num(p.qty),
+            avg_price: num(p.avg_price),
+          }));
+
+        const paperMap = ((paper as any)?.positions || {}) as Record<string, any>;
         const pr: Row[] = Object.entries(paperMap)
-          .filter(([symbol, p]) => Boolean(symbol) && Boolean(p))
-          .map(([symbol, p]) => ({
-            key: `paper:${symbol}`, source: "paper" as const,
-            strategy: "paper", symbol, qty: p.qty, avg_price: p.avg_price,
+          .filter(([symbol, p]) => Boolean(symbol) && p && typeof p === "object")
+          .map(([symbol, p]: [string, any]) => ({
+            key: `paper:${symbol}`,
+            source: "paper" as const,
+            strategy: "paper",
+            symbol,
+            qty: num(p.qty),
+            avg_price: num(p.avg_price),
           }))
           .filter((r) => r.qty !== 0);
+
         setLiveRows(lr);
         setPaperRows(pr);
         const symbols = Array.from(new Set([...lr, ...pr].map((r) => r.symbol)));
@@ -102,7 +129,7 @@ export function PositionsPanel() {
         if (data.type !== "tick") return;
         const tick = data as TickEvent;
         const sym = tick.instrument?.symbol;
-        if (sym && tick.ltp != null) {
+        if (typeof sym === "string" && sym && tick.ltp != null) {
           ltpRef.current[sym] = tick.ltp;
           if (timer == null) timer = window.setTimeout(flush, 250);
         }
@@ -131,7 +158,8 @@ export function PositionsPanel() {
     const mult = multiplierOf(r.symbol);
     const pts = last != null ? (last - r.avg_price) * Math.sign(r.qty) : null;
     const pnl = pts != null ? pts * Math.abs(r.qty) * mult : null;
-    const pct = last != null ? (last / r.avg_price - 1) * 100 * Math.sign(r.qty) : null;
+    const pct = last != null && r.avg_price !== 0
+      ? (last / r.avg_price - 1) * 100 * Math.sign(r.qty) : null;
     return { ...r, last, pts, pnl, pct };
   });
   const totalPnl = rows.reduce((s, r) => s + (r.pnl ?? 0), 0);
@@ -199,8 +227,8 @@ export function PositionsPanel() {
                 </td>
                 <td className="py-1 text-slate-400">{r.strategy}</td>
                 <td className="py-1 mono">{r.symbol}</td>
-                <td className="py-1 text-right mono">{r.qty ?? 0}</td>
-                <td className="py-1 text-right mono">{(r.avg_price ?? 0).toFixed(2)}</td>
+                <td className="py-1 text-right mono">{r.qty}</td>
+                <td className="py-1 text-right mono">{r.avg_price.toFixed(2)}</td>
                 <td className="py-1 text-right mono">{r.last != null ? r.last.toFixed(2) : "—"}</td>
                 <td className={`py-1 text-right mono ${r.pts != null && r.pts < 0 ? "text-red-400" : "text-green-400"}`}>
                   {r.pts != null ? r.pts.toFixed(2) : "—"}
