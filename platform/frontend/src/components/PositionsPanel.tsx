@@ -19,8 +19,8 @@ const MULTIPLIERS: Record<string, number> = {
   COPPER: 2500, ZINC: 5000, ALUMINIUM: 5000, LEAD: 5000, NICKEL: 1500,
 };
 
-function multiplierOf(symbol: string): number {
-  if (!symbol.toUpperCase().startsWith("MCX:")) return 1;
+function multiplierOf(symbol: string | null | undefined): number {
+  if (!symbol || !symbol.toUpperCase().startsWith("MCX:")) return 1;
   const body = symbol.split(":", 1)[1].toUpperCase();
   for (const key of Object.keys(MULTIPLIERS).sort((a, b) => b.length - a.length)) {
     if (body.startsWith(key)) return MULTIPLIERS[key];
@@ -59,14 +59,15 @@ export function PositionsPanel() {
           paperApi.account().catch(() => ({ positions: {} })),
         ]);
         if (cancelled) return;
-        const lr: Row[] = (liveRes.positions || [])
-          .filter((p) => p.broker !== "paper")
+        const lr: Row[] = (Array.isArray(liveRes.positions) ? liveRes.positions : [])
+          .filter((p) => p && p.symbol && p.broker !== "paper")
           .map((p) => ({ key: `${p.strategy_id}:${p.symbol}`, source: "live" as const,
                          strategy: p.strategy_name, symbol: p.symbol,
                          qty: p.qty, avg_price: p.avg_price }));
         const pr: Row[] = Object.entries(
           (paper.positions || {}) as Record<string, { qty: number; avg_price: number }>,
         )
+          .filter(([symbol, p]) => Boolean(symbol) && Boolean(p))
           .map(([symbol, p]) => ({
             key: `paper:${symbol}`, source: "paper" as const,
             strategy: "paper", symbol, qty: p.qty, avg_price: p.avg_price,
