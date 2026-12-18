@@ -116,6 +116,20 @@ export function PositionsPanel() {
         const symbols = Array.from(new Set([...lr, ...pr].map((r) => r.symbol)));
         if (symbols.length) {
           await ticksApi.subscribe("fyers", symbols).catch(() => undefined);
+          // Authoritative LTP on load (the GET quotes route, 50 per call) —
+          // works even after a backend restart, when the tick snapshot is
+          // empty. The live ticks override it as they arrive.
+          const q = await ticksApi.quotes(symbols).catch(() => ({ quotes: {} }));
+          if (!cancelled && q?.quotes) {
+            let changed = false;
+            for (const [sym, ltp] of Object.entries(q.quotes)) {
+              if (ltp != null) {
+                ltpRef.current[tickKey(sym)] = ltp;
+                changed = true;
+              }
+            }
+            if (changed) setLtp({ ...ltpRef.current });
+          }
         }
       } catch (e: any) {
         if (!cancelled) setErr(e?.message ?? "failed to load positions");

@@ -174,6 +174,28 @@ def tick_status(broker: BrokerName,
     return ticks.status(user_id, broker)
 
 
+@router.post("/fyers/quotes")
+def fyers_quotes_endpoint(body: dict,
+                          principal: Principal = Depends(get_current_user),
+                          brokers: BrokerService = Depends(get_broker_service)) -> dict:
+    """The LTP for a list of symbols via Fyers' GET quotes route (50 per call).
+
+    A REST fallback for the dashboard when the live tick stream is silent
+    (market closed, feed rebuilding). The GET route is not Cloudflare-blocked
+    from the box — only the POST-1000 variant is."""
+    from app.brokers.fyers import fyers_quotes
+
+    user_id = _user_principal(principal)
+    creds = brokers.runtime_credentials(user_id).get("fyers") or {}
+    symbols = [str(s) for s in (body.get("symbols") or []) if s]
+    if not symbols:
+        return {"quotes": {}}
+    try:
+        return {"quotes": fyers_quotes(creds, symbols)}
+    except BrokerError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
 @router.post("/{broker}/ticks/enable", response_model=TickFeedStatus)
 def tick_enable(broker: BrokerName,
                 principal: Principal = Depends(get_current_user),

@@ -281,3 +281,43 @@ def _b64(text: str) -> str:
     import base64
 
     return base64.b64encode(text.encode()).decode()
+
+
+FYERS_QUOTES_URL = "https://api-t1.fyers.in/data/quotes"
+FYERS_QUOTES_BATCH = 50
+
+
+def fyers_quotes(creds: dict, symbols: list[str]) -> dict:
+    """The LTP for a list of symbols via the GET quotes route.
+
+    The GET route (50 symbols per call) is NOT Cloudflare-blocked from the
+    box — only the POST-1000 variant is. Returns ``{symbol: ltp}``; symbols
+    Fyers does not know are simply absent. Raises BrokerError on a refused
+    call so the caller can fall back to the tick snapshot."""
+    import requests
+
+    client_id = str((creds or {}).get("client_id", ""))
+    token = str((creds or {}).get("access_token", ""))
+    if not client_id or not token:
+        raise BrokerError("Fyers credentials missing — connect Fyers first")
+    headers = {"Authorization": f"{client_id}:{token}"}
+    out: dict = {}
+    wanted = [s for s in symbols if s]
+    for i in range(0, len(wanted), FYERS_QUOTES_BATCH):
+        batch = wanted[i:i + FYERS_QUOTES_BATCH]
+        try:
+            resp = requests.get(FYERS_QUOTES_URL, headers=headers,
+                                params={"symbols": ",".join(batch)}, timeout=15)
+            payload = resp.json()
+        except Exception as exc:  # noqa: BLE001 — surfaced, never swallowed
+            raise BrokerError(
+                f"Fyers quotes unreachable ({type(exc).__name__}: {exc})") from exc
+        if payload.get("s") != "ok":
+            raise BrokerError(
+                f"Fyers quotes refused: {str(_reason(payload))[:120]}")
+        for entry in payload.get("d") or []:
+            sym = entry.get("n")
+            ltp = (entry.get("v") or {}).get("lp")
+            if sym and ltp is not None:
+                out[str(sym)] = float(ltp)
+    return out

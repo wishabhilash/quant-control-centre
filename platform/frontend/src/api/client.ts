@@ -268,6 +268,11 @@ export const ticksApi = {
   unsubscribe: (broker: BrokerName, symbols: string[]) =>
     request<TickFeedStatus>(`/brokers/${broker}/ticks/unsubscribe`,
       { method: "POST", body: JSON.stringify({ symbols }) }),
+  /** The LTP for a list of symbols via Fyers' GET quotes route (50 per call).
+   *  Authoritative on page load, even after a backend restart. */
+  quotes: (symbols: string[]) =>
+    request<{ quotes: Record<string, number> }>(`/brokers/fyers/quotes`,
+      { method: "POST", body: JSON.stringify({ symbols }) }),
 };
 
 /** The tick stream WebSocket URL for a broker (token rides the query string —
