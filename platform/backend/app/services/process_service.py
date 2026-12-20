@@ -198,8 +198,17 @@ class ProcessService:
         doc = self.strategy_service.get(strategy_id)
         if doc.deployment.status != "deployed":
             raise ProcessServiceError("strategy is not deployed; deploy first")
-        # Concurrency is a platform setting, not a per-strategy field.
-        concurrent = self.settings.allow_concurrent_runs if allow_concurrent is None else allow_concurrent
+        # Concurrency: the platform default, with a per-strategy opt-in. A
+        # multi-leg strategy (an intraday book plus an overnight book) needs
+        # its schedules to fire while another run is alive; the document's
+        # ``allow_concurrent_runs`` opts exactly that strategy in. The UI gates
+        # the switch behind a risk disclaimer — two concurrent runs share one
+        # DFA passbook and one state file.
+        if allow_concurrent is None:
+            concurrent = bool(self.settings.allow_concurrent_runs
+                              or getattr(doc, "allow_concurrent_runs", False))
+        else:
+            concurrent = allow_concurrent
         if not concurrent and self.is_running(strategy_id):
             self._log(strategy_id, "SKIP: strategy already running (concurrent runs disabled)")
             raise ProcessServiceError("duplicate execution prevented: strategy already running")
@@ -444,7 +453,9 @@ class ProcessService:
             "runtime": {
                 "python_version": self.settings.default_python_version,
                 "timeout_seconds": self.settings.default_run_timeout_seconds,
-                "allow_concurrent_runs": self.settings.allow_concurrent_runs,
+                "allow_concurrent_runs": bool(
+                    self.settings.allow_concurrent_runs
+                    or getattr(doc, "allow_concurrent_runs", False)),
             },
             "schedules": [s.model_dump() for s in doc.schedules],
             "kill_switch": self.read_state(doc.strategy_id).get("kill_switch", False),

@@ -38,6 +38,11 @@ export interface StrategyDocument {
   /** The virtual sub-account's capital (₹). Required for ordinary
    *  strategies; a followed copy starts unallocated (schedules can't arm). */
   allocation?: number | null;
+  /** Per-strategy opt-in: let this strategy's schedules fire while another
+   *  run is alive. Off by default; the Configuration tab gates it behind a
+   *  risk disclaimer (two concurrent runs share one DFA passbook and one
+   *  state file). */
+  allow_concurrent_runs?: boolean;
   /** The order broker (paper | dhan) — set by the Go-live control. */
   order_broker?: string;
   data_broker?: string;
@@ -132,6 +137,8 @@ export interface CreateStrategyInput {
   /** The order broker (paper | dhan | …) — new strategies default to paper. */
   order_broker?: string;
   data_broker?: string;
+  /** Opt this strategy into overlapping runs (see StrategyDocument). */
+  allow_concurrent_runs?: boolean;
   parameters?: Record<string, unknown>;
   files?: Record<string, string>;
 }

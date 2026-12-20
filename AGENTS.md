@@ -434,10 +434,11 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   — refreshed on load, on tab switch, after save/deploy and via a ⟳ button;
   opening one shows it in a **read-only** Monaco viewer with an amber banner
   (never merged into the project tree, never saved into S3); **Configuration** — name ·
-  description · an *enabled* toggle (activate schedules on save) · parameters; the entry
-  Python version and concurrent-runs policy
-  are no longer user-editable here (the entry point is fixed to `main.py`; the
-  others come from platform settings); **Schedules** — multiple independent
+  description · an *enabled* toggle (activate schedules on save) · an
+  **Allow simultaneous cron triggers** toggle (per-strategy opt-in for
+  overlapping runs — see below) · parameters; the entry Python version is no
+  longer user-editable here (the entry point is fixed to `main.py`; it comes
+  from platform settings); **Schedules** — multiple independent
   cron schedules, each with a unique `SCH-NNN` id, name, cron expression,
   timezone (default `Asia/Kolkata`), an optional `command` (arguments passed to
   the entry point, split into an argument array — no shell), a live preview of
@@ -713,6 +714,17 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
   numbers them **0=Monday … 6=Sunday**. `strategy_scheduler.cron_trigger`
   translates the field (and accepts 7=Sunday) — never pass a cron day-of-week
   expression straight into `CronTrigger` (a raw "1-5" would fire Tue–Sat).
+- **Concurrency is a platform default with a per-strategy opt-in.** The
+  platform refuses a second run while one is alive (`ALLOW_CONCURRENT_RUNS`,
+  `is_running()`). A multi-leg strategy (an intraday book plus an overnight
+  book) needs its legs on independent schedules, so the strategy document
+  carries `allow_concurrent_runs`; `ProcessService.start()` ORs it with the
+  platform setting. The Configuration tab gates the switch behind a modal that
+  spells out the risk: two concurrent runs share **one DFA passbook** and
+  **one state file**, so the strategy must be written for it (each leg owns its
+  own state key and its own margin budget). Never enable it for a
+  single-position strategy — the duplicate-entry guard is the only thing
+  stopping a second position.
 - **Stop ≠ kill.** `stop`/`disable` only deregister the strategy's schedule
   jobs; a run
   already in progress (fired by a prior tick) finishes on its own — it is never
@@ -850,7 +862,7 @@ EC2 runtime (the deploy root follows the repo name; the spec §4 layout is the s
 | `DEFAULT_TIMEZONE` | `Asia/Kolkata` | default for new schedules |
 | `DEFAULT_PYTHON_VERSION` | `3.12` | the version used for the **per-strategy venvs** (and the platform's own venv) — broker SDKs (fyers-apiv3, dhanhq) pin dependencies whose wheels only exist for the older versions; on 3.14 pip builds aiohttp from source (slow, often failing). pyenv manages the interpreter (`pyenv global`). |
 | `DEFAULT_RUN_TIMEOUT_SECONDS` / `PROCESS_GRACE_PERIOD_SECONDS` | `3600` / `30` | run cap, SIGTERM→grace→SIGKILL |
-| `ALLOW_CONCURRENT_RUNS` | `false` | one run per strategy |
+| `ALLOW_CONCURRENT_RUNS` | `false` | platform default: one run per strategy. A strategy document may opt in with `allow_concurrent_runs: true` (Configuration tab, behind a risk disclaimer) — needed by multi-leg strategies whose legs must fire on independent schedules |
 | `LOG_LEVEL` | `INFO` | platform log |
 
 IAM role needs only `s3:ListBucket` on the bucket and

@@ -106,6 +106,13 @@ class StrategyDocument(ApiModel):
     # Required for ordinary strategies (the API enforces it); a followed copy
     # starts unallocated and cannot arm schedules until the follower sets it.
     allocation: Optional[float] = None
+    # Per-strategy override of the platform's ALLOW_CONCURRENT_RUNS default.
+    # A multi-leg strategy (e.g. an intraday book plus an overnight book) needs
+    # its schedules to fire while another run is alive. The platform default
+    # stays false; this opts ONE strategy in, and the UI gates it behind a
+    # risk disclaimer because two concurrent runs share one DFA passbook and
+    # one state file — the strategy must be written for it.
+    allow_concurrent_runs: bool = False
     # The order broker, injected into the runtime config (config["order_broker"]).
     # "paper" = simulated fills; "dhan" = real orders. The Go-live control
     # flips this — never a raw config parameter.
@@ -164,6 +171,7 @@ class StrategyCreate(ApiModel):
     # The order broker: new strategies start on paper; Go-live flips it.
     order_broker: Optional[str] = None
     data_broker: Optional[str] = None
+    allow_concurrent_runs: bool = False
     parameters: Dict[str, Any] = Field(default_factory=dict)
     # Optional initial files (relative path -> UTF-8 text). Base64 encoding is
     # performed by the backend. The entry point is fixed to main.py.
@@ -178,6 +186,7 @@ class StrategyUpdate(ApiModel):
     order_broker: Optional[str] = None
     data_broker: Optional[str] = None
     allocation_changed_at: Optional[str] = None
+    allow_concurrent_runs: Optional[bool] = None
     # Configuration (parameters) can be updated in place so a full-document Save
     # persists it. The S3 schema already carries ``configuration``; this only
     # opens it for update (spec 5, 8).

@@ -155,11 +155,16 @@ export const STARTER_FILES: Record<string, string> = {
     "#\n" +
     "# One requirement per line, e.g. `pandas==2.2.2`. These are installed into\n" +
     "# this strategy's OWN .venv when the strategy is deployed.\n" +
-    "# Leave this file empty for a dependency-free strategy.\n" +
     "#\n" +
     "# NOTE: the tick-data client 'quant_client' is provided by the platform and\n" +
     "# installed into this venv automatically — do NOT add it here. Just import\n" +
-    "# it (see main.py's run()). List only your OWN dependencies below.\n",
+    "# it (see main.py's run()). List only your OWN dependencies below.\n" +
+    "#\n" +
+    "# The defaults below are what quant_client and a typical strategy need:\n" +
+    "# requests (HTTP calls), pytz (IST timestamps). 'redis' comes with the\n" +
+    "# client itself. Add pandas/numpy/TA-Lib etc. only if you use them.\n" +
+    "requests>=2.31\n" +
+    "pytz\n",
 };
 
 function parseParams(text: string): Record<string, unknown> {
@@ -185,6 +190,10 @@ export function StrategyWorkspace({ id }: { id?: string }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [enabled, setEnabled] = useState(true);
+  // Per-strategy opt-in for overlapping runs (multi-leg strategies). Off by
+  // default; enabling it opens a risk disclaimer first.
+  const [allowConcurrent, setAllowConcurrent] = useState(false);
+  const [showConcurrentWarning, setShowConcurrentWarning] = useState(false);
   const [paramsText, setParamsText] = useState("{}");
   // The virtual sub-account's capital (₹). Required for ordinary strategies;
   // a followed copy starts empty and cannot arm schedules until set.
@@ -332,6 +341,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           setName(doc.name);
           setDescription(doc.description ?? "");
           setEnabled(doc.enabled);
+          setAllowConcurrent(Boolean(doc.allow_concurrent_runs));
           setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
           setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
           setLoadedAllocation(doc.allocation ?? null);
@@ -380,6 +390,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
         setName(doc.name);
         setDescription(doc.description ?? "");
         setEnabled(doc.enabled);
+        setAllowConcurrent(Boolean(doc.allow_concurrent_runs));
         setParamsText(JSON.stringify(doc.configuration.parameters ?? {}, null, 2));
         setAllocationText(doc.allocation != null ? String(doc.allocation) : "");
         setLoadedAllocation(doc.allocation ?? null);
@@ -705,6 +716,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           allocation,
           order_broker: brokerChoice,
           data_broker: dataBrokerChoice,
+          allow_concurrent_runs: allowConcurrent,
           parameters,
           files,
         });
@@ -720,6 +732,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           allocation,
           order_broker: brokerChoice,
           data_broker: dataBrokerChoice,
+          allow_concurrent_runs: allowConcurrent,
           configuration: { parameters },
         });
       } else {
@@ -732,6 +745,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           allocation,
           order_broker: brokerChoice,
           data_broker: dataBrokerChoice,
+          allow_concurrent_runs: allowConcurrent,
           configuration: { parameters },
         });
       }
@@ -1181,6 +1195,39 @@ export function StrategyWorkspace({ id }: { id?: string }) {
                   )}
                 </div>
               )}
+            <div className="md:col-span-2 border border-border rounded p-3">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={allowConcurrent}
+                  disabled={busy}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setShowConcurrentWarning(true);
+                    } else {
+                      setAllowConcurrent(false);
+                      markDirty();
+                    }
+                  }}
+                />
+                <span className="text-sm">
+                  <span className="text-slate-200">Allow simultaneous cron triggers</span>
+                  <span className="block text-xs text-slate-400 mt-0.5">
+                    Let this strategy&apos;s schedules fire while another run is
+                    still alive. Needed for multi-leg strategies (an intraday
+                    book plus an overnight book). Off by default — the platform
+                    normally refuses a second run.
+                  </span>
+                  {allowConcurrent && (
+                    <span className="block text-xs text-amber-400 mt-1">
+                      ⚠ Enabled — overlapping runs share one DFA passbook and one
+                      state file.
+                    </span>
+                  )}
+                </span>
+              </label>
+            </div>
             <div className="md:col-span-2 border border-border rounded p-3 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <label className="block text-sm">
@@ -1613,6 +1660,66 @@ export function StrategyWorkspace({ id }: { id?: string }) {
           <span className={saveState === "error" ? "text-red-400" : "text-slate-300"}>
             {saveMsg || deployMsg}
           </span>
+        </div>
+      )}
+
+      {/* Simultaneous-triggers disclaimer — shown before the switch turns on */}
+      {showConcurrentWarning && (
+        <div
+          className="fixed inset-0 bg-black/60 flex items-center justify-center z-50"
+          onClick={() => setShowConcurrentWarning(false)}
+        >
+          <div className="panel p-5 w-[540px]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-semibold mb-2 text-amber-400">
+              Allow simultaneous cron triggers?
+            </h2>
+            <div className="text-sm text-slate-300 space-y-2 mb-4">
+              <p>
+                This lets two runs of{" "}
+                <span className="mono">{name || "this strategy"}</span> execute at
+                the same time. The platform normally refuses a second run while
+                one is alive.
+              </p>
+              <p className="text-slate-400">Risks you are accepting:</p>
+              <ul className="list-disc pl-5 text-slate-400 space-y-1">
+                <li>
+                  Both runs share <strong>one DFA passbook</strong> — the margin
+                  gate reads and writes the same file, so two entries can both
+                  pass a check only one should.
+                </li>
+                <li>
+                  Both runs share <strong>one state file</strong> — a write from
+                  one can overwrite the other&apos;s position record.
+                </li>
+                <li>
+                  A hung run no longer blocks the next trigger, so a duplicate
+                  position can open silently.
+                </li>
+                <li>
+                  Only enable this if the strategy is written for it: each leg
+                  must own its own state key and its own margin budget.
+                </li>
+              </ul>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                className="btn-ghost text-xs"
+                onClick={() => setShowConcurrentWarning(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="btn-danger text-xs"
+                onClick={() => {
+                  setAllowConcurrent(true);
+                  setShowConcurrentWarning(false);
+                  markDirty();
+                }}
+              >
+                I understand — enable
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

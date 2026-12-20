@@ -70,6 +70,7 @@ class StrategyService:
             allocation=req.allocation,
             order_broker=req.order_broker or "dhan",
             data_broker=req.data_broker or "fyers",
+            allow_concurrent_runs=req.allow_concurrent_runs,
             code=code,
             configuration=Configuration(parameters=req.parameters),
             schedules=[],
@@ -159,6 +160,8 @@ class StrategyService:
             doc.allocation = patch.allocation
         if patch.allocation_changed_at is not None:
             doc.allocation_changed_at = patch.allocation_changed_at
+        if patch.allow_concurrent_runs is not None:
+            doc.allow_concurrent_runs = patch.allow_concurrent_runs
         if patch.order_broker is not None:
             doc.order_broker = patch.order_broker
         if patch.data_broker is not None:

@@ -210,3 +210,64 @@ def test_halt_route_kills_the_run_and_leaves_schedules_alone(strategy_service,
     # …and the route never touches the scheduler (no reconcile call — stop's job).
     source = inspect.getsource(halt)
     assert "disable_strategy" not in source and "reconcile" not in source
+
+
+# --- per-strategy concurrency opt-in -----------------------------------------
+
+def test_concurrent_runs_are_refused_by_default(strategy_service, settings, monkeypatch):
+    """The platform default stays false: a second run is refused."""
+    sid = _deployed(strategy_service, settings)
+    _capture_launch(monkeypatch)
+    svc = ProcessService(settings, strategy_service)
+    svc.start(sid, schedule_id="SCH-001")
+    # The fake launcher's pid is not a live process; force the "already
+    # running" verdict the real pid check would give.
+    monkeypatch.setattr(svc, "is_running", lambda _sid: True)
+
+    import pytest
+    from app.services.process_service import ProcessServiceError
+    with pytest.raises(ProcessServiceError, match="duplicate execution"):
+        svc.start(sid, schedule_id="SCH-002")
+
+
+def test_document_opt_in_allows_a_second_run(strategy_service, settings, monkeypatch):
+    """``allow_concurrent_runs`` on the document opts ONE strategy in."""
+    sid = _deployed(strategy_service, settings)
+    doc = strategy_service.get(sid)
+    doc.allow_concurrent_runs = True
+    strategy_service.store.update_document(doc)
+
+    calls = _capture_launch(monkeypatch)
+    svc = ProcessService(settings, strategy_service)
+    svc.start(sid, schedule_id="SCH-001")
+    monkeypatch.setattr(svc, "is_running", lambda _sid: True)
+    svc.start(sid, schedule_id="SCH-002")
+    assert len(calls) == 2, "the second run must launch"
+
+
+def test_opt_in_is_persisted_through_update(strategy_service, settings):
+    from app.models.strategy import StrategyUpdate
+    sid = _deployed(strategy_service, settings)
+    strategy_service.update(sid, StrategyUpdate(allow_concurrent_runs=True))
+    assert strategy_service.get(sid).allow_concurrent_runs is True
+    strategy_service.update(sid, StrategyUpdate(allow_concurrent_runs=False))
+    assert strategy_service.get(sid).allow_concurrent_runs is False
+
+
+def test_opt_in_defaults_to_false_on_create(strategy_service, settings):
+    doc = strategy_service.create(StrategyCreate(name="NoOpt", files={"main.py": "print(1)"}))
+    assert strategy_service.get(doc.strategy_id).allow_concurrent_runs is False
+
+
+def test_runtime_config_carries_the_effective_flag(strategy_service, settings, monkeypatch):
+    import json
+    sid = _deployed(strategy_service, settings)
+    doc = strategy_service.get(sid)
+    doc.allow_concurrent_runs = True
+    strategy_service.store.update_document(doc)
+
+    _capture_launch(monkeypatch)
+    svc = ProcessService(settings, strategy_service)
+    svc.start(sid, schedule_id="SCH-001")
+    payload = json.loads(svc.runtime_config_path(sid).read_text())
+    assert payload["runtime"]["allow_concurrent_runs"] is True
