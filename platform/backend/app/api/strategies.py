@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.api.deps import (get_broker_service, get_copy_service,
                           get_deploy_service, get_dfa_reconcile_service,
-                          get_strategy_service)
+                          get_process_service, get_strategy_service)
 from app.core.security import (Principal, get_current_user,
                                require_admin, require_auth)
 from app.models.strategy import (
@@ -145,8 +145,30 @@ def live_positions(principal: Principal = Depends(get_current_user),
     frontend can mark them to the live tick feed directly."""
     import json
 
+    from app.storage.paper_store import PaperStore
+
+    paper_store = PaperStore(storage=svc.store.storage, settings=svc.settings)
     out = []
     for doc in svc.list(principal=principal, page_size=1000).strategies:
+        if doc.order_broker == "paper":
+            # The paper broker keeps ONE book per strategy — read it directly,
+            # so two paper strategies never net into one position. The list
+            # returns summaries (no owner), so resolve it from the document.
+            try:
+                owner = svc.get(doc.strategy_id).owner_id or principal.user_id
+            except Exception:  # noqa: BLE001 — fall back to the caller
+                owner = principal.user_id
+            account = paper_store.get(owner, doc.strategy_id)
+            for sym, pos in (account.get("positions") or {}).items():
+                qty = int(pos.get("qty", 0) or 0)
+                if qty == 0:
+                    continue
+                out.append({"strategy_id": doc.strategy_id,
+                            "strategy_name": doc.name, "broker": "paper",
+                            "symbol": sym, "qty": qty,
+                            "avg_price": float(pos.get("avg_price", 0.0) or 0.0),
+                            "reserve": 0.0})
+            continue
         path = svc.settings.dfa_state_path(doc.strategy_id)
         if not path.exists():
             continue
@@ -294,7 +316,8 @@ def strategy_funds(strategy_id: str,
         from app.services.paper_broker_service import (MARGIN_PCT,
                                                        contract_multiplier)
         account = PaperStore(storage=svc.store.storage,
-                             settings=svc.settings).get(doc.owner_id or "")
+                             settings=svc.settings).get(
+                                 doc.owner_id or "", strategy_id)
         prefix = f"{strategy_id}-"
         since = doc.allocation_changed_at
         fills = [t for t in account.get("trades", [])
@@ -457,6 +480,62 @@ def _apply_order_broker_change(svc, brokers, doc, target: str) -> None:
             f"dfa_state.{doc.order_broker}.bak"))
 
 
+@router.post("/{strategy_id}/dfa/reset")
+def reset_dfa(strategy_id: str, force: bool = False,
+              principal: Principal = Depends(get_current_user),
+              svc: StrategyService = Depends(get_strategy_service),
+              process=Depends(get_process_service)) -> dict:
+    """Reset the strategy's virtual sub-account.
+
+    Archives the passbook so the next run starts from the allocation again.
+    Refused while the strategy is running (the process holds the passbook in
+    memory and would write it straight back) and while a position is open —
+    the passbook is its only record. ``force`` overrides the position guard
+    for a PAPER passbook only (a phantom/stuck book); a live book is never
+    force-reset, because the broker still holds the position."""
+    import datetime as _dt
+    import json
+
+    try:
+        doc = svc.get_for_user(strategy_id, principal)   # ownership check
+    except StrategyServiceError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if "access" in str(exc)
+                            else status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if process.is_running(strategy_id):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "the strategy is running — stop it before resetting "
+                            "the passbook")
+    path = svc.settings.dfa_state_path(strategy_id)
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "no passbook for this strategy")
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "passbook unreadable") from exc
+    open_positions = {sym: pos for sym, pos in (state.get("positions") or {}).items()
+                      if int(pos.get("qty", 0) or 0) != 0}
+    if open_positions:
+        held = ", ".join(f"{sym} {pos.get('qty')}"
+                         for sym, pos in open_positions.items())
+        if not force:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"a position is open ({held}) — close it before resetting "
+                "the passbook (or force-reset a paper passbook)")
+        if doc.order_broker != "paper":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"a position is open ({held}) on a live broker — close it "
+                "before resetting the passbook")
+    stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    archived = path.with_name(f"dfa_state.reset-{stamp}.bak")
+    path.replace(archived)
+    return {"strategy_id": strategy_id, "reset": True,
+            "archived": archived.name}
+
+
 @router.post("/{strategy_id}/order-broker")
 def set_order_broker(strategy_id: str, body: dict,
               principal: Principal = Depends(get_current_user),
@@ -519,7 +598,8 @@ def strategy_trades(strategy_id: str,
     if doc.order_broker != "paper":
         return {"strategy_id": strategy_id, "trades": []}
     account = PaperStore(storage=svc.store.storage,
-                         settings=svc.settings).get(doc.owner_id or "")
+                         settings=svc.settings).get(doc.owner_id or "",
+                                                    strategy_id)
     prefix = f"{strategy_id}-"
     trades = [t for t in account.get("trades", [])
               if str(t.get("tag", "")).startswith(prefix)]
@@ -541,7 +621,8 @@ def strategy_paper_account(strategy_id: str,
     if doc.order_broker != "paper":
         return {"strategy_id": strategy_id, "paper": None}
     account = PaperStore(storage=svc.store.storage,
-                         settings=svc.settings).get(doc.owner_id or "")
+                         settings=svc.settings).get(doc.owner_id or "",
+                                                    strategy_id)
     return {"strategy_id": strategy_id,
             "paper": {"cash": float(account.get("cash", 0.0)),
                       "capital": float(svc.settings.paper_capital),

@@ -57,7 +57,9 @@ export function Dashboard() {
 
   const total = list?.count ?? 0;
   const deployed = list?.strategies.filter((s) => s.deployment_status === "deployed").length ?? 0;
-  const stopped = total - deployed - running;
+  // Running strategies are deployed too: "stopped" is deployed-but-not-running,
+  // never total − deployed − running (which goes negative).
+  const stopped = Math.max(0, deployed - running);
   const failed = list?.strategies.filter((s) => s.deployment_status === "failed").length ?? 0;
   const upcoming = (list?.strategies ?? [])
     .map((s) => ({ id: s.strategy_id, name: s.name, when: s.next_scheduled_execution }))

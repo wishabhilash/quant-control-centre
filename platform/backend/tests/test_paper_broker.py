@@ -52,10 +52,10 @@ def _order(**over):
 
 def test_market_order_fills_at_the_snapshot_price(settings, fake_s3):
     svc = _service(settings, fake_s3)
-    order = svc.place_order("u1", _order())
+    order = svc.place_order("u1", "STR-009", _order())
     assert order["orderStatus"] == "TRADED"
     assert order["averageTradedPrice"] == 812.5
-    account = svc.store.get("u1")
+    account = svc.store.get("u1", "STR-009")
     assert account["cash"] < settings.paper_capital
     assert account["positions"]["NSE:SBIN-EQ"]["qty"] == 1
     trade = account["trades"][0]
@@ -65,27 +65,27 @@ def test_market_order_fills_at_the_snapshot_price(settings, fake_s3):
 
 def test_limit_crossing_fills_resting_waits_and_fallback_fills(settings, fake_s3):
     svc = _service(settings, fake_s3)
-    crossing = svc.place_order("u1", _order(order_type="LIMIT", price=820.0))
+    crossing = svc.place_order("u1", "STR-009", _order(order_type="LIMIT", price=820.0))
     assert crossing["orderStatus"] == "TRADED"
-    resting = svc.place_order("u1", _order(order_type="LIMIT", price=800.0))
+    resting = svc.place_order("u1", "STR-009", _order(order_type="LIMIT", price=800.0))
     assert resting["orderStatus"] == "PENDING"
-    filled = svc.modify_to_market("u1", resting["orderId"], 1)
+    filled = svc.modify_to_market("u1", "STR-009", resting["orderId"], 1)
     assert filled["orderStatus"] == "TRADED"
 
 
 def test_cancel_and_reads(settings, fake_s3):
     svc = _service(settings, fake_s3)
-    resting = svc.place_order("u1", _order(order_type="LIMIT", price=800.0))
-    assert svc.cancel_order("u1", resting["orderId"]) is True
-    assert svc.orders("u1")[0]["orderStatus"] == "CANCELLED"
-    assert svc.funds("u1")["cash"] == settings.paper_capital
-    assert svc.positions("u1") == []
+    resting = svc.place_order("u1", "STR-009", _order(order_type="LIMIT", price=800.0))
+    assert svc.cancel_order("u1", "STR-009", resting["orderId"]) is True
+    assert svc.orders("u1", "STR-009")[0]["orderStatus"] == "CANCELLED"
+    assert svc.funds("u1", "STR-009")["cash"] == settings.paper_capital
+    assert svc.positions("u1", "STR-009") == []
 
 
 def test_margin_is_notional_times_the_product_fraction(settings, fake_s3):
     svc = _service(settings, fake_s3)
-    assert svc.margin_required("u1", _order())["totalMargin"] == 812.5
-    fut = svc.margin_required("u1", _order(product="MARGIN"))
+    assert svc.margin_required("u1", "STR-009", _order())["totalMargin"] == 812.5
+    fut = svc.margin_required("u1", "STR-009", _order(product="MARGIN"))
     assert fut["totalMargin"] == pytest.approx(812.5 * 0.2)
 
 
@@ -106,7 +106,7 @@ def _mcx_order(**over):
 def test_mcx_margin_applies_the_contract_multiplier(settings, fake_s3):
     # 1 lot of NATURALGAS = 1,250 mmBtu; notional = 358.4 × 1,250, margin 20%.
     svc = _mcx_service(settings, fake_s3)
-    out = svc.margin_required("u1", _mcx_order())
+    out = svc.margin_required("u1", "STR-009", _mcx_order())
     assert out["multiplier"] == 1250
     assert out["notional"] == pytest.approx(358.4 * 1250)
     assert out["totalMargin"] == pytest.approx(358.4 * 1250 * 0.2)
@@ -114,8 +114,8 @@ def test_mcx_margin_applies_the_contract_multiplier(settings, fake_s3):
 
 def test_mcx_fill_moves_the_contract_value_not_the_lot_count(settings, fake_s3):
     svc = _mcx_service(settings, fake_s3)
-    svc.place_order("u1", _mcx_order())
-    account = svc.store.get("u1")
+    svc.place_order("u1", "STR-009", _mcx_order())
+    account = svc.store.get("u1", "STR-009")
     # cash drops by the contract value (price × 1,250), not price × 1
     spent = settings.paper_capital - account["cash"]
     assert spent == pytest.approx(358.4 * 1250, rel=1e-3)
@@ -124,7 +124,7 @@ def test_mcx_fill_moves_the_contract_value_not_the_lot_count(settings, fake_s3):
 
 def test_equity_margin_is_unchanged_by_the_multiplier(settings, fake_s3):
     svc = _service(settings, fake_s3)
-    out = svc.margin_required("u1", _order())
+    out = svc.margin_required("u1", "STR-009", _order())
     assert out["multiplier"] == 1.0
     assert out["notional"] == pytest.approx(812.5)
 
@@ -145,9 +145,59 @@ def test_no_price_is_loud(settings, fake_s3):
     ticks = FakeTickService({})
     svc = PaperBrokerService(settings, store=store, tick_service=ticks)
     with pytest.raises(PaperBrokerError, match="no live price"):
-        svc.place_order("u1", _order())
+        svc.place_order("u1", "STR-009", _order())
     # it claimed the symbol under the paper consumer before giving up
     assert ticks.claims == [("paper", ["NSE:SBIN-EQ"])]
+
+
+def test_a_zero_ltp_is_not_a_price(settings, fake_s3):
+    """A subscribed-but-untraded symbol carries ltp 0 — never fill at it."""
+    settings = settings.model_copy(update={"paper_price_wait_seconds": 0.2})
+    store = PaperStore(storage=fake_s3, settings=settings)
+    ticks = FakeTickService({"NSE:SBIN-EQ": {"ltp": 0.0}})
+    svc = PaperBrokerService(settings, store=store, tick_service=ticks)
+    with pytest.raises(PaperBrokerError, match="no live price"):
+        svc.place_order("u1", "STR-009", _order())
+    assert svc.store.get("u1", "STR-009")["positions"] == {}
+
+
+def test_a_short_position_carries_its_fill_price(settings, fake_s3):
+    svc = _service(settings, fake_s3)
+    svc.place_order("u1", "STR-009", _order(side="SELL", quantity=3))
+    pos = svc.store.get("u1", "STR-009")["positions"]["NSE:SBIN-EQ"]
+    assert pos["qty"] == -3
+    assert pos["avg_price"] == 812.5
+
+
+def test_covering_a_short_does_not_divide_by_zero(settings, fake_s3):
+    svc = _service(settings, fake_s3)
+    svc.place_order("u1", "STR-009", _order(side="SELL", quantity=3))
+    svc.place_order("u1", "STR-009", _order(side="BUY", quantity=3))
+    assert svc.store.get("u1", "STR-009")["positions"] == {}
+
+
+def test_adding_to_a_short_reweights_the_average(settings, fake_s3):
+    store = PaperStore(storage=fake_s3, settings=settings)
+    ticks = FakeTickService({"NSE:SBIN-EQ": {"ltp": 800.0}})
+    svc = PaperBrokerService(settings, store=store, tick_service=ticks)
+    svc.place_order("u1", "STR-009", _order(side="SELL", quantity=2))
+    ticks.feed._ticks["NSE:SBIN-EQ"] = {"ltp": 900.0}
+    svc.place_order("u1", "STR-009", _order(side="SELL", quantity=2))
+    pos = svc.store.get("u1", "STR-009")["positions"]["NSE:SBIN-EQ"]
+    assert pos["qty"] == -4
+    assert pos["avg_price"] == 850.0
+
+
+def test_two_paper_strategies_never_net(settings, fake_s3):
+    """The paper broker evaluates a strategy: each has its own book."""
+    svc = _service(settings, fake_s3)
+    svc.place_order("u1", "STR-A", _order(side="BUY", quantity=1))
+    svc.place_order("u1", "STR-B", _order(side="SELL", quantity=3))
+    a = svc.store.get("u1", "STR-A")["positions"]["NSE:SBIN-EQ"]
+    b = svc.store.get("u1", "STR-B")["positions"]["NSE:SBIN-EQ"]
+    assert a["qty"] == 1
+    assert b["qty"] == -3
+    assert svc.store.get("u1", "STR-A")["cash"] != svc.store.get("u1", "STR-B")["cash"]
 
 
 def test_paper_tokens_are_scoped_and_typed(settings):
@@ -193,7 +243,7 @@ def test_reconcile_folds_the_paper_tradebook(settings, strategy_service,
             name="BTST", allocation=200000.0, order_broker="paper",
             files={"main.py": "x=1"}), owner_id="u1")
     svc = _service(settings, fake_s3)
-    svc.place_order("u1", _order(tag=f"{doc.strategy_id}-20261212-0001"))
+    svc.place_order("u1", doc.strategy_id, _order(tag=f"{doc.strategy_id}-20261212-0001"))
 
     state_path = settings.dfa_state_path(doc.strategy_id)
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +281,7 @@ def test_trades_and_paper_account_endpoints(settings, strategy_service,
             name="BTST", allocation=200000.0, order_broker="paper",
             files={"main.py": "x=1"}), owner_id="u1")
     svc = _service(settings, fake_s3)
-    svc.place_order("u1", _order(tag=f"{doc.strategy_id}-20261212-0001"))
+    svc.place_order("u1", doc.strategy_id, _order(tag=f"{doc.strategy_id}-20261212-0001"))
 
     trades = strategy_trades(doc.strategy_id, principal=Principal("u1", "m1"),
                              svc=strategy_service)["trades"]
@@ -260,7 +310,7 @@ def test_funds_paper_branch_reports_the_open_reserve(settings,
             name="BTST", allocation=200000.0, order_broker="paper",
             files={"main.py": "x=1"}), owner_id="u1")
     svc = _service(settings, fake_s3)
-    svc.place_order("u1", _order(tag=f"{doc.strategy_id}-20261212-0001",
+    svc.place_order("u1", doc.strategy_id, _order(tag=f"{doc.strategy_id}-20261212-0001",
                                  product="MARGIN"))
 
     # The DFA's passbook lives next to the runtime config, not at the root.

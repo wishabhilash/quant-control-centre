@@ -146,7 +146,7 @@ class FakePaperStore:
     def __init__(self, account):
         self.account = account
 
-    def get(self, user_id):
+    def get(self, user_id, strategy_id):
         return self.account
 
 

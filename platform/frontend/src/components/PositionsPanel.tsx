@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { paperApi, strategiesApi, ticksApi, ticksStreamUrl } from "../api/client";
+import { strategiesApi, ticksApi, ticksStreamUrl } from "../api/client";
 import type { TickEvent } from "../types/strategy";
 
 /**
@@ -77,40 +77,29 @@ export function PositionsPanel() {
     let cancelled = false;
     (async () => {
       try {
-        const [liveRes, paper] = await Promise.all([
-          strategiesApi.positions().catch(() => ({ positions: [] })),
-          // A 403 here is expected for the operator token (no paper account).
-          paperApi.account().catch(() => ({ positions: {} })),
-        ]);
+        // ONE source: /strategies/positions returns every strategy's open
+        // positions — live from the DFA passbook, paper from that strategy's
+        // own paper book — each row carrying its strategy name.
+        const res = await strategiesApi.positions()
+          .catch(() => ({ positions: [] }));
         if (cancelled) return;
 
-        const liveList = Array.isArray((liveRes as any)?.positions)
-          ? (liveRes as any).positions : [];
-        const lr: Row[] = liveList
-          .filter((p: any) => p && typeof p.symbol === "string" && p.symbol
-                              && p.broker !== "paper")
+        const list: any[] = Array.isArray((res as any)?.positions)
+          ? (res as any).positions : [];
+        const rows: Row[] = list
+          .filter((p: any) => p && typeof p.symbol === "string" && p.symbol)
           .map((p: any) => ({
             key: `${str(p.strategy_id)}:${p.symbol}`,
-            source: "live" as const,
+            source: p.broker === "paper" ? ("paper" as const) : ("live" as const),
             strategy: str(p.strategy_name, "—"),
             symbol: p.symbol,
-            qty: num(p.qty),
-            avg_price: num(p.avg_price),
-          }));
-
-        const paperMap = ((paper as any)?.positions || {}) as Record<string, any>;
-        const pr: Row[] = Object.entries(paperMap)
-          .filter(([symbol, p]) => Boolean(symbol) && p && typeof p === "object")
-          .map(([symbol, p]: [string, any]) => ({
-            key: `paper:${symbol}`,
-            source: "paper" as const,
-            strategy: "paper",
-            symbol,
             qty: num(p.qty),
             avg_price: num(p.avg_price),
           }))
           .filter((r) => r.qty !== 0);
 
+        const lr = rows.filter((r) => r.source === "live");
+        const pr = rows.filter((r) => r.source === "paper");
         setLiveRows(lr);
         setPaperRows(pr);
         const symbols = Array.from(new Set([...lr, ...pr].map((r) => r.symbol)));

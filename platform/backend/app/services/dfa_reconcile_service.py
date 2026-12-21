@@ -162,7 +162,7 @@ class DfaReconcileService:
         from app.storage.paper_store import PaperStore
 
         store = self._paper_store or PaperStore(settings=self.settings)
-        account = store.get(doc.owner_id or "")
+        account = store.get(doc.owner_id or "", sid)
         prefix = f"{sid}-"
         tz = zoneinfo.ZoneInfo(self.settings.default_timezone)
         out = []
@@ -185,7 +185,7 @@ class DfaReconcileService:
         from app.storage.paper_store import PaperStore
 
         store = self._paper_store or PaperStore(settings=self.settings)
-        account = store.get(doc.owner_id or "")
+        account = store.get(doc.owner_id or "", doc.strategy_id)
         return {sym: int(pos.get("qty", 0))
                 for sym, pos in (account.get("positions") or {}).items()}
 

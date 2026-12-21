@@ -285,13 +285,15 @@ export function ticksStreamUrl(broker: BrokerName): string {
 
 // --- Paper broker (the platform's simulated broker) --------------------------
 export const paperApi = {
-  /** The signed-in user's paper account: cash, positions, tradebook. */
+  /** The signed-in user's paper books — one per strategy. */
   account: () =>
-    request<{ user_id: string; cash: number; capital: number;
-      positions: Record<string, { qty: number; avg_price: number }>;
-      trades: Array<{ tradeId: string; tag: string; symbol: string;
-        side: string; quantity: number; price: number; charges: number;
-        ts: string }> }>(`/paper/account`),
+    request<{ user_id: string; capital: number;
+      accounts: Array<{ strategy_id: string; strategy_name: string;
+        cash: number; capital: number;
+        positions: Record<string, { qty: number; avg_price: number }>;
+        trades: Array<{ tradeId: string; tag: string; symbol: string;
+          side: string; quantity: number; price: number; charges: number;
+          ts: string }> }> }>(`/paper/account`),
 };
 
 // --- Copy trading (the compliant "run the algo for the follower" model) ------
@@ -350,6 +352,10 @@ export const strategiesApi = {
   clearReconcileFlag: (id: string) =>
     request<{ strategy_id: string; needs_reconcile: boolean }>(
       `/strategies/${id}/funds/clear-reconcile`, { method: "POST" }),
+  resetDfa: (id: string, force = false) =>
+    request<{ strategy_id: string; reset: boolean; archived: string }>(
+      `/strategies/${id}/dfa/reset${force ? "?force=true" : ""}`,
+      { method: "POST" }),
   funds: (id: string) =>
     request<{ strategy_id: string; allocation: number | null;
       state: { balance: number; reserved: number; available: number;

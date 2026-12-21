@@ -112,7 +112,13 @@ class PaperBrokerService:
             feed = self.tick_service._feed(user_id, "fyers")
         tick = (feed.snapshot_ticks() if feed is not None else {}).get(symbol) or {}
         ltp = tick.get("ltp")
-        return float(ltp) if ltp is not None else None
+        if ltp is None:
+            return None
+        price = float(ltp)
+        # A subscribed-but-not-yet-traded symbol carries ltp 0. That is the
+        # ABSENCE of a price, not a price: filling at 0 books a position with
+        # a zero average and a nonsense mark-to-market.
+        return price if price > 0 else None
 
     def _price(self, user_id: str, symbol: str,
                wait_seconds: Optional[float] = None) -> float:
@@ -149,7 +155,8 @@ class PaperBrokerService:
             "tick feed enabled and the market open?")
 
     # --- the trade surface ---------------------------------------------------
-    def place_order(self, user_id: str, req: Dict[str, Any]) -> Dict[str, Any]:
+    def place_order(self, user_id: str, strategy_id: str,
+                    req: Dict[str, Any]) -> Dict[str, Any]:
         symbol = str(req.get("symbol", "")).strip()
         side = str(req.get("side", "")).upper()
         qty = int(req.get("quantity") or 0)
@@ -160,7 +167,7 @@ class PaperBrokerService:
         if not symbol or side not in ("BUY", "SELL") or qty <= 0:
             raise PaperBrokerError("invalid order (symbol/side/quantity)")
 
-        account = self.store.get(user_id)
+        account = self.store.get(user_id, strategy_id)
         order_id = f"PAPER-{len(account['orders']) + 1:06d}-{_now_iso()[-6:]}"
         ltp = self._price(user_id, symbol)
 
@@ -174,52 +181,54 @@ class PaperBrokerService:
                          "orderStatus": "PENDING", "filledQty": 0,
                          "averageTradedPrice": 0.0, "createdAt": _now_iso()}
                 account["orders"].append(order)
-                self.store.put(user_id, account)
+                self.store.put(user_id, strategy_id, account)
                 return order
 
-        return self._fill(user_id, account, order_id, tag, symbol, side, qty,
-                          product, ltp)
+        return self._fill(user_id, strategy_id, account, order_id, tag,
+                          symbol, side, qty, product, ltp)
 
-    def modify_to_market(self, user_id: str, order_id: str,
-                         quantity: int) -> Dict[str, Any]:
-        account = self.store.get(user_id)
+    def modify_to_market(self, user_id: str, strategy_id: str,
+                         order_id: str, quantity: int) -> Dict[str, Any]:
+        account = self.store.get(user_id, strategy_id)
         order = self._find(account, order_id)
         if order is None:
             raise PaperBrokerError(f"unknown order {order_id}")
         ltp = self._price(user_id, order["symbol"])
-        return self._fill(user_id, account, order_id, order.get("tag", ""),
-                          order["symbol"], order["side"], int(quantity),
-                          order.get("product", "MARGIN"), ltp)
+        return self._fill(user_id, strategy_id, account, order_id,
+                          order.get("tag", ""), order["symbol"], order["side"],
+                          int(quantity), order.get("product", "MARGIN"), ltp)
 
-    def cancel_order(self, user_id: str, order_id: str) -> bool:
-        account = self.store.get(user_id)
+    def cancel_order(self, user_id: str, strategy_id: str,
+                     order_id: str) -> bool:
+        account = self.store.get(user_id, strategy_id)
         order = self._find(account, order_id)
         if order is None:
             return False
         order["orderStatus"] = "CANCELLED"
-        self.store.put(user_id, account)
+        self.store.put(user_id, strategy_id, account)
         return True
 
     # --- reads ---------------------------------------------------------------
-    def orders(self, user_id: str) -> List[Dict[str, Any]]:
-        return list(self.store.get(user_id).get("orders", []))
+    def orders(self, user_id: str, strategy_id: str) -> List[Dict[str, Any]]:
+        return list(self.store.get(user_id, strategy_id).get("orders", []))
 
-    def trades(self, user_id: str) -> List[Dict[str, Any]]:
-        return list(self.store.get(user_id).get("trades", []))
+    def trades(self, user_id: str, strategy_id: str) -> List[Dict[str, Any]]:
+        return list(self.store.get(user_id, strategy_id).get("trades", []))
 
-    def positions(self, user_id: str) -> List[Dict[str, Any]]:
-        account = self.store.get(user_id)
+    def positions(self, user_id: str, strategy_id: str) -> List[Dict[str, Any]]:
+        account = self.store.get(user_id, strategy_id)
         return [{"tradingSymbol": symbol, "netQty": pos["qty"],
                  "avgPrice": pos["avg_price"]}
                 for symbol, pos in (account.get("positions") or {}).items()
                 if pos.get("qty")]
 
-    def funds(self, user_id: str) -> Dict[str, Any]:
-        account = self.store.get(user_id)
+    def funds(self, user_id: str, strategy_id: str) -> Dict[str, Any]:
+        account = self.store.get(user_id, strategy_id)
         return {"cash": float(account.get("cash", 0.0)),
                 "capital": float(self.settings.paper_capital)}
 
-    def margin_required(self, user_id: str, req: Dict[str, Any]) -> Dict[str, Any]:
+    def margin_required(self, user_id: str, strategy_id: str,
+                        req: Dict[str, Any]) -> Dict[str, Any]:
         symbol = str(req.get("symbol", "")).strip()
         qty = int(req.get("quantity") or 0)
         product = str(req.get("product", "MARGIN")).upper()
@@ -239,9 +248,12 @@ class PaperBrokerService:
                 return order
         return None
 
-    def _fill(self, user_id: str, account: Dict[str, Any], order_id: str,
-              tag: str, symbol: str, side: str, qty: int, product: str,
-              price: float) -> Dict[str, Any]:
+    def _fill(self, user_id: str, strategy_id: str, account: Dict[str, Any],
+              order_id: str, tag: str, symbol: str, side: str, qty: int,
+              product: str, price: float) -> Dict[str, Any]:
+        if price <= 0:
+            raise PaperBrokerError(
+                f"refusing to fill {symbol} at {price} — no valid price")
         multiplier = contract_multiplier(symbol)
         charges = leg_charges(side, price, qty, multiplier)
         positions = account.setdefault("positions", {})
@@ -253,14 +265,12 @@ class PaperBrokerService:
 
         if side == "BUY":
             account["cash"] = round(account["cash"] - value - charges, 2)
-            total = pos["qty"] + qty
-            pos["avg_price"] = round(
-                (pos["avg_price"] * pos["qty"] + price * qty) / total, 4)
-            pos["qty"] = total
         else:
             account["cash"] = round(account["cash"] + value - charges, 2)
-            pos["qty"] += signed
-        if pos["qty"] == 0:
+
+        old_qty = int(pos["qty"])
+        new_qty = old_qty + signed
+        if new_qty == 0:
             positions.pop(symbol, None)
             # The position is gone — stop paying for its ticks (the paper
             # consumer's claim only; strategies/dashboard keep theirs).
@@ -271,6 +281,16 @@ class PaperBrokerService:
                 except Exception:  # noqa: BLE001 — cleanup is best-effort
                     pass
         else:
+            # avg_price is the weighted ENTRY price of the open side:
+            # opening/adding re-weights it, a partial close leaves it alone,
+            # and a flip through zero starts a new average at this fill.
+            if old_qty == 0 or (old_qty > 0) == (signed > 0):
+                pos["avg_price"] = round(
+                    (pos["avg_price"] * abs(old_qty) + price * abs(signed))
+                    / abs(new_qty), 4)
+            elif (old_qty > 0) != (new_qty > 0):
+                pos["avg_price"] = round(price, 4)
+            pos["qty"] = new_qty
             positions[symbol] = pos
 
         order = self._find(account, order_id)
@@ -289,5 +309,5 @@ class PaperBrokerService:
             "quantity": qty, "price": price, "charges": charges,
             "ts": _now_iso(),
         })
-        self.store.put(user_id, account)
+        self.store.put(user_id, strategy_id, account)
         return order

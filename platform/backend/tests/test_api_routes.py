@@ -73,3 +73,128 @@ def test_funds_reads_the_passbook_the_strategy_writes(settings,
     assert out["state"]["reserved"] == 145313.0
     assert out["state"]["available"] == round(199946.18 - 145313.0, 2)
     assert "NSE:SUNPHARMA26DECFUT" in out["state"]["positions"]
+
+
+class _Proc:
+    def __init__(self, running=False):
+        self.running = running
+
+    def is_running(self, strategy_id):
+        return self.running
+
+
+def _passbook(settings, strategy_service, state, broker="paper"):
+    import json
+    from app.models.strategy import StrategyCreate
+
+    doc = strategy_service.create(
+        StrategyCreate(name="NatGas", allocation=500000.0,
+                       order_broker=broker, files={"main.py": "x=1"}),
+        owner_id="u1")
+    path = settings.dfa_state_path(doc.strategy_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state))
+    return doc, path
+
+
+def test_reset_dfa_refuses_with_an_open_position(settings, strategy_service):
+    import pytest
+    from fastapi import HTTPException
+    from app.api.strategies import reset_dfa
+    from app.core.security import Principal
+
+    doc, path = _passbook(settings, strategy_service, {
+        "positions": {"MCX:NATURALGAS26DECFUT": {"qty": -3, "avg_price": 0.0}}})
+    with pytest.raises(HTTPException) as exc:
+        reset_dfa(doc.strategy_id, principal=Principal("u1", "m1"),
+                  svc=strategy_service, process=_Proc())
+    assert exc.value.status_code == 409
+    assert "position is open" in exc.value.detail
+    assert path.exists()
+
+
+def test_reset_dfa_refuses_while_running(settings, strategy_service):
+    import pytest
+    from fastapi import HTTPException
+    from app.api.strategies import reset_dfa
+    from app.core.security import Principal
+
+    doc, path = _passbook(settings, strategy_service, {"positions": {}})
+    with pytest.raises(HTTPException) as exc:
+        reset_dfa(doc.strategy_id, principal=Principal("u1", "m1"),
+                  svc=strategy_service, process=_Proc(running=True))
+    assert exc.value.status_code == 409
+    assert path.exists()
+
+
+def test_reset_dfa_archives_a_flat_passbook(settings, strategy_service):
+    from app.api.strategies import reset_dfa
+    from app.core.security import Principal
+
+    doc, path = _passbook(settings, strategy_service,
+                          {"balance": 500000.0, "positions": {}})
+    out = reset_dfa(doc.strategy_id, principal=Principal("u1", "m1"),
+                    svc=strategy_service, process=_Proc())
+    assert out["reset"] is True
+    assert not path.exists()
+    assert (path.parent / out["archived"]).exists()
+
+
+def test_reset_dfa_force_drops_a_paper_position(settings, strategy_service):
+    from app.api.strategies import reset_dfa
+    from app.core.security import Principal
+
+    doc, path = _passbook(settings, strategy_service, {
+        "positions": {"MCX:NATURALGAS26DECFUT": {"qty": -3, "avg_price": 0.0}}})
+    out = reset_dfa(doc.strategy_id, force=True,
+                    principal=Principal("u1", "m1"),
+                    svc=strategy_service, process=_Proc())
+    assert out["reset"] is True
+    assert not path.exists()
+
+
+def test_reset_dfa_never_forces_a_live_position(settings, strategy_service):
+    import json
+    import pytest
+    from fastapi import HTTPException
+    from app.api.strategies import reset_dfa
+    from app.core.security import Principal
+
+    doc, path = _passbook(settings, strategy_service, {
+        "positions": {"MCX:NATURALGAS26DECFUT": {"qty": -3, "avg_price": 0.0}}},
+        broker="dhan")
+    with pytest.raises(HTTPException) as exc:
+        reset_dfa(doc.strategy_id, force=True,
+                  principal=Principal("u1", "m1"),
+                  svc=strategy_service, process=_Proc())
+    assert exc.value.status_code == 409
+    assert "live broker" in exc.value.detail
+    assert path.exists()
+
+
+def test_live_positions_includes_paper_books_with_the_strategy_name(
+        settings, strategy_service, fake_s3):
+    """Paper positions come from the strategy's OWN paper book, labelled with
+    its name — two paper strategies must never collapse into one row."""
+    from app.api.strategies import live_positions
+    from app.core.security import Principal
+    from app.models.strategy import StrategyCreate
+    from app.storage.paper_store import PaperStore
+
+    doc = strategy_service.create(
+        StrategyCreate(name="NatGas", allocation=500000.0,
+                       order_broker="paper", files={"main.py": "x=1"}),
+        owner_id="u1")
+    store = PaperStore(storage=fake_s3, settings=settings)
+    account = store.get("u1", doc.strategy_id)
+    account["positions"] = {"MCX:NATURALGAS26DECFUT": {"qty": -1,
+                                                       "avg_price": 326.6}}
+    store.put("u1", doc.strategy_id, account)
+
+    out = live_positions(principal=Principal("u1", "m1"), svc=strategy_service)
+
+    row = [p for p in out["positions"] if p["strategy_id"] == doc.strategy_id][0]
+    assert row["strategy_name"] == "NatGas"
+    assert row["broker"] == "paper"
+    assert row["qty"] == -1
+    assert row["avg_price"] == 326.6

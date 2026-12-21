@@ -1434,9 +1434,55 @@ export function StrategyWorkspace({ id }: { id?: string }) {
                     </div>
                   </div>
                 )}
-                {fundsMsg && <div className="text-xs text-slate-400">{fundsMsg}</div>}
+                <div className="border border-border rounded p-3 flex items-start justify-between gap-4">
+                  <div className="text-xs text-slate-500">
+                    <span className="text-slate-300">Reset the passbook.</span>{" "}
+                    Archives the current balance, positions and equity history;
+                    the next run starts from the allocation again. Refused while
+                    a position is open or the strategy is running.
+                  </div>
+                  <button className="btn-ghost text-xs shrink-0" disabled={busy}
+                          onClick={async () => {
+                            if (!window.confirm(
+                              "Reset the DFA passbook? The current balance, " +
+                              "positions and equity history are archived and " +
+                              "the next run starts from the allocation.")) return;
+                            setBusy(true);
+                            setFundsMsg(null);
+                            const run = async (force: boolean) => {
+                              const r = await strategiesApi.resetDfa(strategyId!, force);
+                              setFundsMsg(`passbook archived (${r.archived}) — ` +
+                                "the next run starts from the allocation");
+                              const f = await strategiesApi.funds(strategyId!);
+                              setFunds(f.state);
+                            };
+                            try {
+                              await run(false);
+                            } catch (e: any) {
+                              const msg = e?.message ?? "reset failed";
+                              if (msg.includes("position is open") &&
+                                  window.confirm(
+                                    `${msg}\n\nForce-reset the PAPER passbook? ` +
+                                    "The open position is dropped from the book " +
+                                    "(the broker is not touched).")) {
+                                try {
+                                  await run(true);
+                                } catch (e2: any) {
+                                  setFundsMsg(e2?.message ?? "reset failed");
+                                }
+                              } else {
+                                setFundsMsg(msg);
+                              }
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}>
+                    Reset DFA
+                  </button>
+                </div>
               </>
             )}
+            {fundsMsg && <div className="text-xs text-slate-400">{fundsMsg}</div>}
             {trades.length > 0 && (
             <div className="panel overflow-hidden">
               <div className="text-xs text-slate-400 px-3 pt-2">Tradebook</div>

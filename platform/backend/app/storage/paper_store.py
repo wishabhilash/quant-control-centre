@@ -1,9 +1,11 @@
-"""The paper broker's books: one S3 document per user.
+"""The paper broker's books: one S3 document per (user, strategy).
 
-``paper/{user_id}.json`` holds the account (cash + positions), the order book
-and the tradebook — the same records a real broker keeps, so the reconcile
-job and the Funds tab read them exactly like Dhan's. S3 is the store (golden
-rule 1); there is no other state.
+``paper/{user_id}/{strategy_id}.json`` holds the account (cash + positions),
+the order book and the tradebook — the same records a real broker keeps, so
+the reconcile job and the Funds tab read them exactly like Dhan's. One book
+per strategy: the paper broker exists to EVALUATE a strategy, so two paper
+strategies must never net against each other. S3 is the store (golden rule 1);
+there is no other state.
 """
 from __future__ import annotations
 
@@ -35,17 +37,18 @@ class PaperStore:
         self.settings = settings or get_settings()
         self.storage = storage or S3Storage(self.settings)
 
-    def _key(self, user_id: str) -> str:
-        return f"{PREFIX}{user_id}.json"
+    def _key(self, user_id: str, strategy_id: str) -> str:
+        return f"{PREFIX}{user_id}/{strategy_id}.json"
 
-    def get(self, user_id: str) -> Dict[str, Any]:
-        """The user's paper account (created + seeded on first use)."""
+    def get(self, user_id: str, strategy_id: str) -> Dict[str, Any]:
+        """The strategy's paper account (created + seeded on first use)."""
         try:
-            raw = self.storage.get_object(self._key(user_id))
+            raw = self.storage.get_object(self._key(user_id, strategy_id))
             return json.loads(raw.decode("utf-8"))
         except S3Error:
             account = {
                 "user_id": user_id,
+                "strategy_id": strategy_id,
                 "cash": float(self.settings.paper_capital),
                 "positions": {},
                 "orders": [],
@@ -53,13 +56,14 @@ class PaperStore:
                 "created_at": _now_iso(),
                 "updated_at": _now_iso(),
             }
-            self.put(user_id, account)
+            self.put(user_id, strategy_id, account)
             return account
 
-    def put(self, user_id: str, account: Dict[str, Any]) -> None:
+    def put(self, user_id: str, strategy_id: str,
+            account: Dict[str, Any]) -> None:
         account["updated_at"] = _now_iso()
         account["orders"] = account.get("orders", [])[-MAX_RECORDS:]
         account["trades"] = account.get("trades", [])[-MAX_RECORDS:]
         self.storage.put_object(
-            key=self._key(user_id),
+            key=self._key(user_id, strategy_id),
             body=json.dumps(account, indent=2).encode("utf-8"))
