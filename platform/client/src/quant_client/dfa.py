@@ -157,6 +157,31 @@ class FundAllocator:
         showed fills) — the session must refuse to trade until resolved."""
         return bool(self._state.get("needs_reconcile"))
 
+    #: Bounded trade ledger (the newest N entries/exits are kept).
+    MAX_TRADES = 500
+
+    def _log_trade(self, kind: str, tag: str, symbol: str, qty: int,
+                   price: float, avg_price: float | None = None,
+                   realized: float | None = None) -> None:
+        """Append to the passbook's trade ledger.
+
+        The platform's Positions → Closed tab reads it: the strategy's own
+        record of what it traded (the broker's tradebook stays the authority
+        for charges)."""
+        trades = self._state.setdefault("trades", [])
+        trades.append({
+            "ts": _dt.datetime.now(_dt.timezone.utc).replace(
+                microsecond=0).isoformat().replace("+00:00", "Z"),
+            "kind": kind,
+            "tag": tag,
+            "symbol": symbol,
+            "qty": int(qty),
+            "price": float(price),
+            "avg_price": None if avg_price is None else float(avg_price),
+            "realized": None if realized is None else float(realized),
+        })
+        del trades[:-self.MAX_TRADES]
+
     # --- the gate ------------------------------------------------------------
     def gate(self, need: float, symbol: str) -> None:
         """Refuse an entry that does not fit the allocation — loudly."""
@@ -186,6 +211,7 @@ class FundAllocator:
                  + float(price) * int(qty)) / total_qty, 4)
             pos["qty"] = total_qty
             pos["reserve"] = round(float(pos["reserve"]) + float(reserve), 2)
+        self._log_trade("ENTRY", tag, symbol, qty, price)
         self._seen(tag)
         self._save()
 
@@ -213,6 +239,9 @@ class FundAllocator:
                 if pos["qty"] == 0:
                     del positions[symbol]
                 self._state["balance"] = round(self.balance + realized, 2)
+                self._log_trade("EXIT", tag, symbol, closed, price,
+                                avg_price=float(pos["avg_price"]),
+                                realized=realized)
         self._seen(tag)
         self._save()
         return realized

@@ -198,3 +198,37 @@ def test_live_positions_includes_paper_books_with_the_strategy_name(
     assert row["broker"] == "paper"
     assert row["qty"] == -1
     assert row["avg_price"] == 326.6
+
+
+def test_closed_trades_reads_the_passbook_ledger(settings, strategy_service):
+    import json
+    from app.api.strategies import closed_trades
+    from app.core.security import Principal
+    from app.models.strategy import StrategyCreate
+
+    doc = strategy_service.create(
+        StrategyCreate(name="BTST", allocation=200000.0, order_broker="paper",
+                       files={"main.py": "x=1"}), owner_id="u1")
+    path = settings.dfa_state_path(doc.strategy_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "positions": {},
+        "trades": [
+            {"ts": "2026-12-22T03:50:00Z", "kind": "ENTRY",
+             "symbol": "NSE:TITAN26DECFUT", "qty": 1, "price": 4749.8,
+             "avg_price": None, "realized": None},
+            {"ts": "2026-12-22T04:20:00Z", "kind": "EXIT",
+             "symbol": "NSE:TITAN26DECFUT", "qty": 1, "price": 4762.4,
+             "avg_price": 4749.8, "realized": 1260.0},
+        ],
+    }))
+
+    out = closed_trades(principal=Principal("u1", "m1"), svc=strategy_service)
+
+    assert len(out["trades"]) == 1
+    t = out["trades"][0]
+    assert t["strategy_name"] == "BTST"
+    assert t["symbol"] == "NSE:TITAN26DECFUT"
+    assert t["avg_price"] == 4749.8
+    assert t["price"] == 4762.4
+    assert t["realized"] == 1260.0

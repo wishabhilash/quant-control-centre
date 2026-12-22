@@ -95,6 +95,24 @@ def test_exit_releases_the_reserve_and_realizes_pnl(tmp_path):
     assert SYMBOL not in state["positions"]
 
 
+def test_the_trade_ledger_records_entries_and_exits(tmp_path):
+    """The platform's Positions → Closed tab reads this ledger."""
+    b = _session(tmp_path, capital=200000.0)
+    b.enter(_req())
+    b.client.fill_price = 24300.0
+    b.exit(_req(side=SIDE_SELL))
+    state = json.loads((tmp_path / "dfa_state.json").read_text())
+    trades = state["trades"]
+    assert [t["kind"] for t in trades] == ["ENTRY", "EXIT"]
+    entry, exit_ = trades
+    assert entry["symbol"] == SYMBOL and entry["qty"] == 1
+    assert entry["price"] == 24180.0
+    assert exit_["avg_price"] == 24180.0
+    assert exit_["price"] == 24300.0
+    assert exit_["realized"] == 120.0
+    assert exit_["ts"].endswith("Z")
+
+
 def test_mcx_pnl_applies_the_contract_multiplier(tmp_path):
     """One lot of NATURALGAS is 1,250 mmBtu: a ₹1 move is ₹1,250 per lot."""
     from quant_client.brokers.session import BrokerSession

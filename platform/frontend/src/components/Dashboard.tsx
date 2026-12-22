@@ -111,7 +111,7 @@ export function Dashboard() {
         </div>
       </div>
 
-      <ErrorBoundary label="Open positions">
+      <ErrorBoundary label="Positions">
         <PositionsPanel />
       </ErrorBoundary>
 

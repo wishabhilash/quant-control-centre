@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { strategiesApi, ticksApi, ticksStreamUrl } from "../api/client";
+import { fmtIst } from "../lib/time";
 import type { TickEvent } from "../types/strategy";
 
 /**
- * Live positions, marked to the WebSocket tick stream.
+ * Positions — OPEN (marked to the WebSocket tick stream) and CLOSED (the
+ * realized round-trips from each strategy's DFA trade ledger).
  *
- * The Funds tab is the DFA's *realized* ledger (updated on fills). This panel
- * is the *unrealized* view: it reads the open positions (live strategies from
- * their DFA passbooks, paper from the paper broker) and marks them to the live
- * LTP from the account's tick feed.
+ * The Funds tab is the DFA's per-strategy ledger; this panel is the
+ * cross-strategy view. Open rows come from `/strategies/positions` (live from
+ * the DFA passbook, paper from that strategy's own paper book); closed rows
+ * come from `/strategies/closed-trades` (the passbook's EXIT records).
  *
  * Every external value is treated as untrusted: the API can return `[]`, a
  * 403 (operator token has no paper account), or a row missing a field. None of
@@ -35,6 +37,7 @@ function multiplierOf(symbol: unknown): number {
 }
 
 type Mode = "all" | "live" | "paper";
+type View = "open" | "closed";
 
 interface Row {
   key: string;
@@ -43,6 +46,18 @@ interface Row {
   symbol: string;
   qty: number;
   avg_price: number;
+}
+
+interface ClosedRow {
+  key: string;
+  source: "live" | "paper";
+  strategy: string;
+  ts: string;
+  symbol: string;
+  qty: number;
+  entry: number | null;
+  exit: number;
+  realized: number | null;
 }
 
 function num(v: unknown): number {
@@ -62,17 +77,23 @@ function tickKey(symbol: string): string {
   return i >= 0 ? symbol.slice(i + 1) : symbol;
 }
 
+function money(v: number): string {
+  return `${v >= 0 ? "+" : ""}₹${v.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+}
+
 export function PositionsPanel() {
+  const [view, setView] = useState<View>("open");
   const [mode, setMode] = useState<Mode>("all");
   const [liveRows, setLiveRows] = useState<Row[]>([]);
   const [paperRows, setPaperRows] = useState<Row[]>([]);
+  const [closed, setClosed] = useState<ClosedRow[]>([]);
   const [ltp, setLtp] = useState<Record<string, number>>({});
   const [err, setErr] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const ltpRef = useRef<Record<string, number>>({});
 
-  // 1) load both sources, then subscribe the union of their symbols
+  // 1) load the open positions, then subscribe the union of their symbols
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -127,7 +148,34 @@ export function PositionsPanel() {
     return () => { cancelled = true; };
   }, []);
 
-  // 2) consume the live tick stream; throttle re-renders to 250 ms
+  // 2) the realized trades, loaded when the Closed tab is opened
+  useEffect(() => {
+    if (view !== "closed") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await strategiesApi.closedTrades();
+        if (cancelled) return;
+        setClosed((res.trades ?? []).map((t) => ({
+          key: `${t.strategy_id}:${t.ts}:${t.symbol}`,
+          source: t.broker === "paper" ? ("paper" as const) : ("live" as const),
+          strategy: t.strategy_name || "—",
+          ts: t.ts,
+          symbol: t.symbol,
+          qty: num(t.qty),
+          entry: t.avg_price == null ? null : num(t.avg_price),
+          exit: num(t.price),
+          realized: t.realized == null ? null : num(t.realized),
+        })));
+        setErr(null);
+      } catch (e: any) {
+        if (!cancelled) setErr(e?.message ?? "failed to load closed trades");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [view]);
+
+  // 3) consume the live tick stream; throttle re-renders to 250 ms
   useEffect(() => {
     const ws = new WebSocket(ticksStreamUrl("fyers"));
     wsRef.current = ws;
@@ -155,7 +203,7 @@ export function PositionsPanel() {
     };
   }, []);
 
-  // 3) release the claims on unmount
+  // 4) release the claims on unmount
   useEffect(() => {
     return () => {
       const symbols = Array.from(new Set([...liveRows, ...paperRows].map((r) => r.symbol)));
@@ -177,6 +225,18 @@ export function PositionsPanel() {
   });
   const totalPnl = rows.reduce((s, r) => s + (r.pnl ?? 0), 0);
 
+  const closedShown = mode === "all" ? closed : closed.filter((r) => r.source === mode);
+  const totalRealized = closedShown.reduce((s, r) => s + (r.realized ?? 0), 0);
+
+  const viewTab = (v: View, label: string) => (
+    <button
+      className={`px-2 py-0.5 rounded text-xs ${view === v ? "bg-white/15 text-white" : "text-slate-400 hover:text-white"}`}
+      onClick={() => setView(v)}
+    >
+      {label}
+    </button>
+  );
+
   const tab = (m: Mode, label: string) => (
     <button
       className={`px-2 py-0.5 rounded text-xs ${mode === m ? "bg-white/15 text-white" : "text-slate-400 hover:text-white"}`}
@@ -190,8 +250,12 @@ export function PositionsPanel() {
     <div className="panel p-4">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-3">
-          <div className="text-sm font-medium">Open positions</div>
+          <div className="text-sm font-medium">Positions</div>
           <div className="flex items-center gap-1">
+            {viewTab("open", "Open")}
+            {viewTab("closed", "Closed")}
+          </div>
+          <div className="flex items-center gap-1 border-l border-border/50 pl-2">
             {tab("all", "All")}
             {tab("live", "Live")}
             {tab("paper", "Paper")}
@@ -201,10 +265,14 @@ export function PositionsPanel() {
           <span className={`badge ${live ? "badge-ok" : "badge-warn"}`}>
             {live ? "live" : "connecting"}
           </span>
-          {rows.length > 0 && (
+          {view === "open" && rows.length > 0 && (
             <span className={`mono ${totalPnl < 0 ? "text-red-400" : "text-green-400"}`}>
-              {rows.length} pos · unrealized {totalPnl >= 0 ? "+" : ""}₹
-              {totalPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+              {rows.length} pos · unrealized {money(totalPnl)}
+            </span>
+          )}
+          {view === "closed" && closedShown.length > 0 && (
+            <span className={`mono ${totalRealized < 0 ? "text-red-400" : "text-green-400"}`}>
+              {closedShown.length} trade{closedShown.length === 1 ? "" : "s"} · realized {money(totalRealized)}
             </span>
           )}
         </div>
@@ -212,62 +280,117 @@ export function PositionsPanel() {
 
       {err && <div className="badge badge-err mb-2">{err}</div>}
 
-      {rows.length === 0 ? (
-        <div className="text-sm text-slate-500">
-          No open {mode === "all" ? "" : mode} positions
-        </div>
-      ) : (
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-left text-xs text-slate-400 border-b border-border/50">
-              <th className="py-1">Source</th>
-              <th className="py-1">Strategy</th>
-              <th className="py-1">Symbol</th>
-              <th className="py-1 text-right">Qty</th>
-              <th className="py-1 text-right">Avg</th>
-              <th className="py-1 text-right">LTP</th>
-              <th className="py-1 text-right">Pts</th>
-              <th className="py-1 text-right">Unrealized</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.key} className="border-b border-border/30">
-                <td className="py-1">
-                  <span className={`badge ${r.source === "live" ? "badge-ok" : "badge-idle"}`}>
-                    {r.source}
-                  </span>
+      {view === "open" ? (
+        rows.length === 0 ? (
+          <div className="text-sm text-slate-500">
+            No open {mode === "all" ? "" : mode} positions
+          </div>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-slate-400 border-b border-border/50">
+                <th className="py-1">Source</th>
+                <th className="py-1">Strategy</th>
+                <th className="py-1">Symbol</th>
+                <th className="py-1 text-right">Qty</th>
+                <th className="py-1 text-right">Avg</th>
+                <th className="py-1 text-right">LTP</th>
+                <th className="py-1 text-right">Pts</th>
+                <th className="py-1 text-right">Unrealized</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key} className="border-b border-border/30">
+                  <td className="py-1">
+                    <span className={`badge ${r.source === "live" ? "badge-ok" : "badge-idle"}`}>
+                      {r.source}
+                    </span>
+                  </td>
+                  <td className="py-1 text-slate-400">{r.strategy}</td>
+                  <td className="py-1 mono">{r.symbol}</td>
+                  <td className="py-1 text-right mono">{r.qty}</td>
+                  <td className="py-1 text-right mono">{r.avg_price.toFixed(2)}</td>
+                  <td className="py-1 text-right mono">{r.last != null ? r.last.toFixed(2) : "—"}</td>
+                  <td className={`py-1 text-right mono ${r.pts != null && r.pts < 0 ? "text-red-400" : "text-green-400"}`}>
+                    {r.pts != null ? r.pts.toFixed(2) : "—"}
+                  </td>
+                  <td className={`py-1 text-right mono ${r.pnl != null && r.pnl < 0 ? "text-red-400" : "text-green-400"}`}>
+                    {r.pnl != null
+                      ? `${money(r.pnl)} (${(r.pct ?? 0).toFixed(2)}%)`
+                      : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-border/50 text-xs">
+                <td className="py-1 text-slate-400" colSpan={7}>
+                  Total ({rows.length} position{rows.length === 1 ? "" : "s"})
                 </td>
-                <td className="py-1 text-slate-400">{r.strategy}</td>
-                <td className="py-1 mono">{r.symbol}</td>
-                <td className="py-1 text-right mono">{r.qty}</td>
-                <td className="py-1 text-right mono">{r.avg_price.toFixed(2)}</td>
-                <td className="py-1 text-right mono">{r.last != null ? r.last.toFixed(2) : "—"}</td>
-                <td className={`py-1 text-right mono ${r.pts != null && r.pts < 0 ? "text-red-400" : "text-green-400"}`}>
-                  {r.pts != null ? r.pts.toFixed(2) : "—"}
-                </td>
-                <td className={`py-1 text-right mono ${r.pnl != null && r.pnl < 0 ? "text-red-400" : "text-green-400"}`}>
-                  {r.pnl != null
-                    ? `${r.pnl >= 0 ? "+" : ""}₹${r.pnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })} (${(r.pct ?? 0).toFixed(2)}%)`
-                    : "—"}
+                <td className={`py-1 text-right mono ${totalPnl < 0 ? "text-red-400" : "text-green-400"}`}>
+                  {money(totalPnl)}
                 </td>
               </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="border-t border-border/50 text-xs">
-              <td className="py-1 text-slate-400" colSpan={7}>
-                Total ({rows.length} position{rows.length === 1 ? "" : "s"})
-              </td>
-              <td className={`py-1 text-right mono ${totalPnl < 0 ? "text-red-400" : "text-green-400"}`}>
-                {totalPnl >= 0 ? "+" : ""}₹{totalPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+            </tfoot>
+          </table>
+        )
+      ) : (
+        closedShown.length === 0 ? (
+          <div className="text-sm text-slate-500">
+            No closed {mode === "all" ? "" : mode} trades yet
+          </div>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-slate-400 border-b border-border/50">
+                <th className="py-1">Closed</th>
+                <th className="py-1">Source</th>
+                <th className="py-1">Strategy</th>
+                <th className="py-1">Symbol</th>
+                <th className="py-1 text-right">Qty</th>
+                <th className="py-1 text-right">Entry</th>
+                <th className="py-1 text-right">Exit</th>
+                <th className="py-1 text-right">Realized</th>
+              </tr>
+            </thead>
+            <tbody>
+              {closedShown.map((r) => (
+                <tr key={r.key} className="border-b border-border/30">
+                  <td className="py-1 mono text-xs text-slate-400">{fmtIst(r.ts)}</td>
+                  <td className="py-1">
+                    <span className={`badge ${r.source === "live" ? "badge-ok" : "badge-idle"}`}>
+                      {r.source}
+                    </span>
+                  </td>
+                  <td className="py-1 text-slate-400">{r.strategy}</td>
+                  <td className="py-1 mono">{r.symbol}</td>
+                  <td className="py-1 text-right mono">{r.qty}</td>
+                  <td className="py-1 text-right mono">{r.entry != null ? r.entry.toFixed(2) : "—"}</td>
+                  <td className="py-1 text-right mono">{r.exit.toFixed(2)}</td>
+                  <td className={`py-1 text-right mono ${r.realized != null && r.realized < 0 ? "text-red-400" : "text-green-400"}`}>
+                    {r.realized != null ? money(r.realized) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-border/50 text-xs">
+                <td className="py-1 text-slate-400" colSpan={7}>
+                  Total ({closedShown.length} trade{closedShown.length === 1 ? "" : "s"})
+                </td>
+                <td className={`py-1 text-right mono ${totalRealized < 0 ? "text-red-400" : "text-green-400"}`}>
+                  {money(totalRealized)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        )
       )}
       <div className="text-xs text-slate-500 mt-2">
-        Marked to the live tick feed. The Funds tab stays the realized ledger.
+        {view === "open"
+          ? "Marked to the live tick feed. The Funds tab stays the realized ledger."
+          : "Realized round-trips from each strategy's DFA trade ledger (gross of charges; the Funds tab folds them daily)."}
       </div>
     </div>
   );

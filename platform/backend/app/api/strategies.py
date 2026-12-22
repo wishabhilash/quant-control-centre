@@ -188,6 +188,40 @@ def live_positions(principal: Principal = Depends(get_current_user),
     return {"positions": out}
 
 
+@router.get("/closed-trades")
+def closed_trades(principal: Principal = Depends(get_current_user),
+                  svc: StrategyService = Depends(get_strategy_service)) -> dict:
+    """Realized trades across the caller's strategies.
+
+    The DFA passbook's trade ledger is the strategy's own record of every
+    entry/exit; this returns the EXITs (the round-trips), newest first."""
+    import json
+
+    out = []
+    for doc in svc.list(principal=principal, page_size=1000).strategies:
+        path = svc.settings.dfa_state_path(doc.strategy_id)
+        if not path.exists():
+            continue
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for t in (state.get("trades") or []):
+            if t.get("kind") != "EXIT":
+                continue
+            out.append({"strategy_id": doc.strategy_id,
+                        "strategy_name": doc.name,
+                        "broker": doc.order_broker,
+                        "ts": t.get("ts"),
+                        "symbol": t.get("symbol"),
+                        "qty": t.get("qty"),
+                        "price": t.get("price"),
+                        "avg_price": t.get("avg_price"),
+                        "realized": t.get("realized")})
+    out.sort(key=lambda t: str(t.get("ts") or ""), reverse=True)
+    return {"trades": out[:200]}
+
+
 @router.get("/{strategy_id}", response_model=StrategyDocument)
 def get_strategy(strategy_id: str, response: Response,
                  principal: Principal = Depends(get_current_user),
