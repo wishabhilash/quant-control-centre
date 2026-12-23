@@ -26,20 +26,27 @@ log = get_logger("services.paper_broker")
 #: leveraged products a fraction (paper has no SPAN).
 MARGIN_PCT = {"CNC": 1.0, "INTRADAY": 0.2, "MARGIN": 0.2}
 
+#: The staged quant master, parsed once per process (symbol → row). The margin
+#: probe needs the Dhan security id; re-reading S3 on every entry would be
+#: wasteful, and the ids do not change between master refreshes.
+_MASTER_CACHE: Optional[Dict[str, Dict[str, str]]] = None
+
 #: MCX contract multipliers (units per lot). Neither broker's symbol master
 #: carries this — Fyers' "Minimum lot size" and Dhan's ``SEM_LOT_UNITS`` /
 #: ``LOT_SIZE`` are all 1 for MCX, because Dhan's order quantity *is* the lot.
 #: The multiplier is exchange-side, so the paper broker needs this map to price
-#: MCX notional, cash flow and charges correctly. Keyed by the underlying
-#: (longest prefix wins, so ``GOLDM`` beats ``GOLD``). Unknown MCX symbols fall
-#: back to 1.0 with a warning — never silently misprice.
+#: MCX notional, cash flow and charges correctly. It is UNITS PER PRICE UNIT,
+#: not the contract size in grams: MCX quotes gold per 10 g, so GOLDM (100 g)
+#: is 10 and GOLD (1 kg) is 100. Keyed by the underlying (longest prefix wins,
+#: so ``GOLDM`` beats ``GOLD``). Unknown MCX symbols fall back to 1.0 with a
+#: warning — never silently misprice.
 MCX_MULTIPLIERS = {
     "NATURALGAS": 1250,   # mmBtu
     "NATGASMINI": 250,    # mmBtu
     "CRUDEOIL": 100,      # barrels
     "CRUDEOILM": 10,      # barrels
-    "GOLD": 1000,         # grams (1 kg)
-    "GOLDM": 100,         # grams
+    "GOLD": 100,          # 1 kg, quoted per 10 g
+    "GOLDM": 10,          # 100 g, quoted per 10 g
     "GOLDGUINEA": 8,      # grams
     "GOLDPETAL": 1,       # gram
     "SILVER": 30,         # kg
@@ -232,13 +239,135 @@ class PaperBrokerService:
         symbol = str(req.get("symbol", "")).strip()
         qty = int(req.get("quantity") or 0)
         product = str(req.get("product", "MARGIN")).upper()
-        price = float(req.get("price") or 0.0) or self._price(user_id, symbol)
         multiplier = contract_multiplier(symbol)
+
+        # Paper must emulate live: ask the connected live broker for its own
+        # margin. Only when there is no live connection (or the call fails) do
+        # we fall back to the flat estimate.
+        live = self._live_margin(user_id, symbol, qty,
+                                 str(req.get("side") or "BUY").upper(), product)
+        if live is not None:
+            price = float(req.get("price") or 0.0)
+            notional = price * qty * multiplier if price > 0 else 0.0
+            return {"totalMargin": round(live, 2),
+                    "notional": round(notional, 2),
+                    "marginPct": round(live / notional, 6) if notional else 0.0,
+                    "multiplier": multiplier, "source": "live"}
+
+        price = float(req.get("price") or 0.0) or self._price(user_id, symbol)
         notional = price * qty * multiplier
         pct = MARGIN_PCT.get(product, 0.2)
         return {"totalMargin": round(notional * pct, 2),
                 "notional": round(notional, 2), "marginPct": pct,
-                "multiplier": multiplier}
+                "multiplier": multiplier, "source": "estimate"}
+
+    # --- live margin ---------------------------------------------------------
+    def _live_margin(self, user_id: str, symbol: str, qty: int, side: str,
+                     product: str) -> Optional[float]:
+        """The live broker's own margin for this order, or None.
+
+        Uses the connected Dhan account's ``/margincalculator`` — the same
+        verdict the live order would be gated on. Returns None (never raises)
+        when paper has no live connection, the symbol is not in the master, or
+        Dhan refuses; the caller then falls back to ``MARGIN_PCT``.
+        """
+        if not getattr(self.settings, "paper_use_live_margin", True):
+            return None
+        try:
+            from app.services.broker_service import BrokerService
+            creds = BrokerService(self.settings).runtime_credentials(
+                user_id).get("dhan") or {}
+            token = creds.get("access_token")
+            if not token:
+                return None
+            row = self._symbol_row(symbol)
+            if not row or not row.get("dhan_security_id"):
+                return None
+            body = {
+                "securityId": str(row["dhan_security_id"]),
+                "exchangeSegment": self._dhan_segment(row),
+                "transactionType": side,
+                "quantity": int(qty),
+                "productType": product,
+                "price": 0.0,
+                "triggerPrice": 0.0,
+            }
+            import requests
+            payload = self._post_with_retry(
+                "https://api.dhan.co/v2/margincalculator",
+                {"access-token": token, "Content-Type": "application/json"},
+                body)
+            if payload.get("status") != "success":
+                log.warning("Dhan margin refused for %s: %s", symbol, payload)
+                return None
+            margin = float((payload.get("data") or {}).get("totalMargin") or 0.0)
+            return margin if margin > 0 else None
+        except Exception as exc:  # noqa: BLE001 — never break paper on a margin probe
+            log.warning("live margin unavailable for %s: %s", symbol, exc)
+            return None
+
+    @staticmethod
+    def _post_with_retry(url: str, headers: Dict[str, str], body: dict,
+                         attempts: int = 3, base_delay: float = 0.5) -> dict:
+        """POST with bounded exponential backoff on 5xx / timeouts.
+
+        A 4xx is returned as-is (the caller reads the error payload); only
+        transient failures are retried.
+        """
+        import time
+
+        import requests
+        last: Optional[Exception] = None
+        for i in range(max(1, attempts)):
+            try:
+                resp = requests.post(url, headers=headers, json=body, timeout=10)
+                if resp.status_code >= 500:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                return resp.json()
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                if i + 1 < attempts:
+                    time.sleep(base_delay * (2 ** i))
+        raise last  # type: ignore[misc]
+
+    def _symbol_row(self, symbol: str) -> Optional[Dict[str, str]]:
+        """The staged quant-master row for ``symbol`` (cached per process)."""
+        global _MASTER_CACHE
+        if _MASTER_CACHE is None:
+            _MASTER_CACHE = self._load_master()
+        row = _MASTER_CACHE.get(symbol)
+        if row is None:
+            # A new contract may have been listed since the cache was built.
+            _MASTER_CACHE = self._load_master()
+            row = _MASTER_CACHE.get(symbol)
+        return row
+
+    def _load_master(self) -> Dict[str, Dict[str, str]]:
+        try:
+            import csv
+            import gzip
+            import io
+            from app.services.symbol_master_service import SymbolMasterService
+            body = SymbolMasterService(self.settings).get_body("quant")
+            if not body:
+                return {}
+            text = gzip.decompress(body).decode("utf-8")
+            return {row["symbol"]: row
+                    for row in csv.DictReader(io.StringIO(text))
+                    if row.get("symbol")}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("symbol master unavailable for live margin: %s", exc)
+            return {}
+
+    @staticmethod
+    def _dhan_segment(row: Dict[str, str]) -> str:
+        """Dhan's exchange segment: MCX is always ``MCX_COMM``."""
+        exchange = str(row.get("exchange", "")).upper()
+        kind = str(row.get("kind", "")).upper()
+        if exchange == "MCX":
+            return "MCX_COMM"
+        suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO"}.get(kind, "EQ")
+        return f"{exchange}_{suffix}"
 
     # --- internals -----------------------------------------------------------
     @staticmethod

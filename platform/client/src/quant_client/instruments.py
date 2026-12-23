@@ -30,16 +30,18 @@ __all__ = ["InstrumentsError", "load", "lookup", "security_id", "staged_path",
 #: MCX contract multipliers (units per lot). Neither broker's symbol master
 #: carries this — Fyers' "Minimum lot size" and Dhan's ``SEM_LOT_UNITS`` /
 #: ``LOT_SIZE`` are all 1 for MCX, because Dhan's order quantity *is* the lot.
-#: The multiplier is exchange-side, so P&L and notional need this map. Keyed
-#: by the underlying (longest prefix wins, so ``GOLDM`` beats ``GOLD``).
+#: The multiplier is exchange-side, so P&L and notional need this map. It is
+#: UNITS PER PRICE UNIT, not the contract size in grams: MCX quotes gold per
+#: 10 g, so GOLDM (100 g) is 10 and GOLD (1 kg) is 100. Keyed by the underlying
+#: (longest prefix wins, so ``GOLDM`` beats ``GOLD``).
 #: Mirrors ``app/services/paper_broker_service.py`` — keep the two in sync.
 MCX_MULTIPLIERS = {
     "NATURALGAS": 1250,   # mmBtu
     "NATGASMINI": 250,    # mmBtu
     "CRUDEOIL": 100,      # barrels
     "CRUDEOILM": 10,      # barrels
-    "GOLD": 1000,         # grams (1 kg)
-    "GOLDM": 100,         # grams
+    "GOLD": 100,          # 1 kg, quoted per 10 g
+    "GOLDM": 10,          # 100 g, quoted per 10 g
     "GOLDGUINEA": 8,      # grams
     "GOLDPETAL": 1,       # gram
     "SILVER": 30,         # kg

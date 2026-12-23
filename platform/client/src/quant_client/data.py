@@ -294,9 +294,12 @@ class DhanDataClient(DataClient):
 
 def _segment_of(row: Dict[str, str]) -> str:
     """Dhan's exchange segment from a master row (NSE + FUT → NSE_FNO)."""
+    exchange = str(row.get("exchange", "NSE")).upper()
+    if exchange == "MCX":
+        return "MCX_COMM"
     suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO", "CUR": "CURRENCY",
               "COM": "COMM"}.get(row.get("kind", ""), "EQ")
-    return f"{row.get('exchange', 'NSE')}_{suffix}"
+    return f"{exchange}_{suffix}"
 
 
 DATA_CLIENTS = {"fyers": FyersDataClient, "dhan": DhanDataClient}

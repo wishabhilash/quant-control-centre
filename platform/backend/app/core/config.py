@@ -122,6 +122,11 @@ class Settings(BaseSettings):
     # symbol (it subscribes on demand).
     paper_price_wait_seconds: float = Field(
         default=5.0, alias="PAPER_PRICE_WAIT_SECONDS")
+    # Paper must emulate live: ask the connected live broker for its own
+    # margin (Dhan's /margincalculator) instead of a flat estimate. Falls back
+    # to MARGIN_PCT when no live connection exists.
+    paper_use_live_margin: bool = Field(
+        default=True, alias="PAPER_USE_LIVE_MARGIN")
     # How many attempts the connect/refresh flow makes when Dhan answers
     # "Invalid TOTP" (each attempt waits for the next 30s TOTP cycle).
     broker_connect_attempts: int = Field(default=3, alias="BROKER_CONNECT_ATTEMPTS")

@@ -192,3 +192,11 @@ def test_positions_returns_the_list():
                                            "netQty": 100}]})])
     positions = client(transport).get_positions()
     assert positions[0]["netQty"] == 100
+
+
+def test_dhan_segment_is_mcx_comm_for_commodities():
+    """MCX futures are MCX_COMM, not MCX_FNO — Dhan rejects the latter."""
+    assert DhanClient._segment_of({"exchange": "MCX", "kind": "FUT"}) == "MCX_COMM"
+    assert DhanClient._segment_of({"exchange": "MCX", "kind": "OPT"}) == "MCX_COMM"
+    assert DhanClient._segment_of({"exchange": "NSE", "kind": "FUT"}) == "NSE_FNO"
+    assert DhanClient._segment_of({"exchange": "NSE", "kind": "EQ"}) == "NSE_EQ"

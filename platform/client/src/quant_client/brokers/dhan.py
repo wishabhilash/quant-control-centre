@@ -234,9 +234,12 @@ class DhanClient(BrokerClient):
             raise BrokerError(
                 "no staged symbol master row — cannot derive the exchange "
                 "segment")
+        exchange = str(row.get("exchange", "NSE")).upper()
+        if exchange == "MCX":
+            return "MCX_COMM"
         suffix = {"EQ": "EQ", "FUT": "FNO", "OPT": "FNO", "CUR": "CURRENCY",
                   "COM": "COMM"}.get(row.get("kind", ""), "EQ")
-        return f"{row.get('exchange', 'NSE')}_{suffix}"
+        return f"{exchange}_{suffix}"
 
     # --- normalized accessors over raw records -------------------------------
     def order_result_of(self, order: Dict[str, Any]) -> OrderResult:

@@ -148,8 +148,9 @@ def test_contract_multiplier_maps_mcx_underlyings():
     from quant_client import instruments as ins
     assert ins.contract_multiplier("MCX:NATURALGAS26DECFUT") == 1250
     assert ins.contract_multiplier("MCX:NATGASMINI26DECFUT") == 250
-    # longest prefix wins: GOLDM (100) must not match GOLD (1000)
-    assert ins.contract_multiplier("MCX:GOLDM26DECFUT") == 100
+    # longest prefix wins: GOLDM (10) must not match GOLD (100)
+    assert ins.contract_multiplier("MCX:GOLDM26DECFUT") == 10
+    assert ins.contract_multiplier("MCX:GOLD26DECFUT") == 100
     assert ins.contract_multiplier("MCX:CRUDEOILM26DECFUT") == 10
     # unknown MCX underlying is loud but safe
     assert ins.contract_multiplier("MCX:UNKNOWN26DECFUT") == 1.0
