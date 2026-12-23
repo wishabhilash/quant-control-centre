@@ -14,4 +14,4 @@ __all__ = ["TickFeed", "TickFeedError", "TickStaleError", "load_runtime_config",
            "InstrumentsError", "lookup", "security_id", "Broker", "BrokerSession",
            "AllocationExceeded", "FundAllocator", "StateStore",
            "Data", "DataClient", "DataError"]
-__version__ = "0.5.0"
+__version__ = "0.17.2"
