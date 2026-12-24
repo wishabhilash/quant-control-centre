@@ -1501,7 +1501,7 @@ export function StrategyWorkspace({ id }: { id?: string }) {
                   {trades.slice().reverse().map((t) => (
                     <tr key={t.tradeId} className="border-b border-border/50">
                       <td className="p-2 mono text-xs">
-                        {t.ts.replace("T", " ").slice(0, 19)}
+                        {fmtIst(t.ts)}
                       </td>
                       <td className="p-2 mono text-xs">{t.symbol}</td>
                       <td className={`p-2 text-xs ${t.side === "BUY"
