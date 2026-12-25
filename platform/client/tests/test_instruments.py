@@ -5,7 +5,9 @@ the env points the lib at it. What is under test: lazy loading, loud errors
 (unknown symbol / missing master), and Dhan order translation (symbol →
 securityId + exchange segment) with and without caller-supplied ids.
 """
+import datetime as _dt
 import gzip
+import zoneinfo as _tz
 
 import pytest
 
@@ -13,12 +15,17 @@ from quant_client import instruments
 from quant_client.brokers import (BrokerError, DhanClient, OrderRequest,
                                   ORDER_TYPE_MARKET, PRODUCT_MARGIN, SIDE_BUY)
 
+# A future-dated expiry so the rollover filter (today + 4 days) never skips
+# the fixture as the calendar moves past a hardcoded date.
+_FUT_EXPIRY = (_dt.datetime.now(_tz.ZoneInfo("Asia/Kolkata")).date()
+               + _dt.timedelta(days=30)).isoformat()
+
 MASTER_ROWS = [
     ["symbol", "exchange", "segment", "kind", "underlying", "expiry",
      "strike", "option_type", "lot_size", "tick_size", "name", "fytoken",
      "dhan_security_id", "dhan_trading_symbol"],
     ["NSE:RELIANCE26DECFUT", "NSE", "NSE_FO", "FUT", "RELIANCE",
-     "2026-12-29", "", "XX", "500", "0.1", "RELIANCE 29 Dec 26 FUT",
+     _FUT_EXPIRY, "", "XX", "500", "0.1", "RELIANCE FUT",
      "tok-1", "59097", "RELIANCE-Dec2026-FUT"],
     ["NSE:RELIANCE-EQ", "NSE", "NSE_CM", "EQ", "RELIANCE", "", "", "XX",
      "1", "0.05", "RELIANCE INDUSTRIES LTD", "tok-2", "2885",
