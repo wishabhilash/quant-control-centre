@@ -108,17 +108,29 @@ class DataClient(ABC):
             chunk_start = max(cursor - _dt.timedelta(days=chunk), start)
             _throttle(self.rate_interval)
             try:
-                candles.extend(self._history_once(
+                got = self._history_once(
                     symbol, resolution, chunk_start.isoformat(),
-                    cursor.isoformat()))
+                    cursor.isoformat())
             except Exception as exc:  # noqa: BLE001 — retry only throttles
-                if not _is_rate_limit(exc):
+                if _is_rate_limit(exc):
+                    time.sleep(2.0)
+                    _throttle(self.rate_interval)
+                    got = self._history_once(
+                        symbol, resolution, chunk_start.isoformat(),
+                        cursor.isoformat())
+                elif candles and "invalid input" in str(exc).lower():
+                    # Fyers answers "Invalid input" for a range that predates
+                    # the contract's listing. Chunks walk backwards, so once we
+                    # already have newer candles this is the start of history.
+                    break
+                else:
                     raise
-                time.sleep(2.0)
-                _throttle(self.rate_interval)
-                candles.extend(self._history_once(
-                    symbol, resolution, chunk_start.isoformat(),
-                    cursor.isoformat()))
+            if not got:
+                # Chunks walk backwards: an empty chunk means no data before
+                # this point (e.g. a newly listed contract) — stop here rather
+                # than asking for older ranges.
+                break
+            candles.extend(got)
             cursor = chunk_start - _dt.timedelta(days=1)
         # dedupe by timestamp, chronological
         by_ts = {c[0]: c for c in candles}
@@ -178,6 +190,10 @@ class FyersDataClient(DataClient):
             f"{self.BASE}/history", self.headers,
             {"symbol": symbol, "resolution": resolution, "date_format": "1",
              "range_from": range_from, "range_to": range_to, "cont_flag": "1"})
+        if payload.get("s") == "no_data":
+            # A valid range with no candles (weekends/holidays, or a range
+            # before a contract's listing) — not an error.
+            return []
         if payload.get("s") != "ok" or "candles" not in payload:
             raise DataError(
                 f"Fyers history failed for {symbol}: "

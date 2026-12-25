@@ -48,6 +48,65 @@ def test_fyers_history_error_is_loud():
         client.history("NSE:SBIN-EQ", "5", "2026-12-01", "2026-12-11")
 
 
+def test_fyers_history_no_data_is_empty():
+    """Fyers answers s="no_data" for a valid range with no candles — not an
+    error (e.g. a range before a newly listed contract's first day)."""
+    client = FyersDataClient("C", "T",
+                             transport=FakeTransport({"s": "no_data",
+                                                      "message": ""}))
+    assert client.history("NSE:LTM27JANFUT", "5", "2025-09-27",
+                          "2025-12-26") == []
+
+
+def test_history_stops_when_a_chunk_is_empty():
+    """A newly listed contract has no data before its listing date; the
+    backwards pagination stops at the first empty chunk instead of failing."""
+    calls = []
+
+    class Listed(FyersDataClient):
+        def _history_once(self, symbol, resolution, range_from, range_to):
+            calls.append((range_from, range_to))
+            if range_to < "2026-03-01":
+                return []
+            import datetime as dt
+            ts = int(dt.datetime.fromisoformat(range_to).timestamp())
+            return [[ts, 1, 1, 1, 1, 1]]
+
+    client = Listed("C", "T", transport=FakeTransport({}))
+    candles = client.history("NSE:LTM27JANFUT", "5", "2025-06-13",
+                             "2026-12-25")
+    assert len(candles) > 0
+    # the empty chunk is the last request — older ranges are never asked
+    assert calls[-1][1] < "2026-03-01"
+
+
+def test_history_invalid_input_before_listing_stops_after_data():
+    """Fyers answers "Invalid input" for a range before a contract's listing;
+    once newer candles exist, that ends the walk instead of failing."""
+    class Listed(FyersDataClient):
+        def _history_once(self, symbol, resolution, range_from, range_to):
+            if range_to < "2026-03-01":
+                raise DataError("Fyers history failed for X: Invalid input")
+            import datetime as dt
+            ts = int(dt.datetime.fromisoformat(range_to).timestamp())
+            return [[ts, 1, 1, 1, 1, 1]]
+
+    client = Listed("C", "T", transport=FakeTransport({}))
+    candles = client.history("NSE:LTM27JANFUT", "5", "2025-06-13",
+                             "2026-12-25")
+    assert len(candles) > 0
+
+
+def test_history_invalid_input_on_the_newest_chunk_is_loud():
+    class Bad(FyersDataClient):
+        def _history_once(self, symbol, resolution, range_from, range_to):
+            raise DataError("Fyers history failed for X: Invalid input")
+
+    client = Bad("C", "T", transport=FakeTransport({}))
+    with pytest.raises(DataError, match="Invalid input"):
+        client.history("NSE:NOTREAL", "5", "2026-12-01", "2026-12-11")
+
+
 def test_fyers_quote_returns_ltp():
     t = FakeTransport({"s": "ok", "d": [{"n": "NSE:SBIN-EQ",
                                          "v": {"lp": 812.5}}]})

@@ -335,6 +335,24 @@ class SymbolMasterService:
             return ""
         return str(int(f)) if f == int(f) else str(f)
 
+    @staticmethod
+    def _dhan_underlying(trading: str, kind: str) -> str:
+        """The underlying from Dhan's trading symbol.
+
+        Dhan formats derivatives as ``UNDERLYING-EXPIRY-FUT`` or
+        ``UNDERLYING-EXPIRY-STRIKE-CE/PE``. The underlying itself may contain
+        hyphens (``BAJAJ-AUTO-Jan2027-FUT``), so strip the known suffix
+        instead of splitting on the first ``-``.
+        """
+        if kind == "EQ":
+            return trading
+        parts = trading.split("-")
+        if kind == "FUT" and len(parts) >= 3:
+            return "-".join(parts[:-2])
+        if kind == "OPT" and len(parts) >= 4 and parts[-1] in ("CE", "PE"):
+            return "-".join(parts[:-3])
+        return parts[0]
+
     def _dhan_join_key(self, row: List[str], ix: Dict[str, int]) -> Optional[Tuple]:
         """(exchange, kind, underlying, expiry, strike, option type) — or
         None for instruments we don't join (kept as dhan-only rows)."""
@@ -342,7 +360,7 @@ class SymbolMasterService:
         if kind is None:
             return None
         trading = row[ix["SEM_TRADING_SYMBOL"]].strip().upper()
-        underlying = trading.split("-")[0] if kind != "EQ" else trading
+        underlying = self._dhan_underlying(trading, kind)
         strike = self._norm_strike(row[ix["SEM_STRIKE_PRICE"]]) if kind == "OPT" else ""
         option_type = (row[ix["SEM_OPTION_TYPE"]].strip().upper() or "XX") \
             if kind == "OPT" else "XX"
@@ -389,8 +407,8 @@ class SymbolMasterService:
                 else "OPT" if fy("Symbol ticker").endswith(("CE", "PE"))
                 else DHAN_KINDS.get(dh("SEM_INSTRUMENT_NAME"), ""))
         underlying = (fy("Underlying symbol")
-                      or (dh("SEM_TRADING_SYMBOL").split("-")[0].upper()
-                          if kind != "EQ" else dh("SEM_TRADING_SYMBOL").upper()))
+                      or self._dhan_underlying(
+                          dh("SEM_TRADING_SYMBOL").strip().upper(), kind))
         return {
             "symbol": fy("Symbol ticker"),
             "exchange": fy("Symbol ticker").split(":", 1)[0] if fyers_row

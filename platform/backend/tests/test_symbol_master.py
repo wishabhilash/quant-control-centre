@@ -178,29 +178,32 @@ DHAN_FULL_HEADER = ["SEM_EXM_EXCH_ID", "SEM_SEGMENT", "SEM_SMST_SECURITY_ID",
                     "SEM_EXCH_INSTRUMENT_TYPE", "SEM_SERIES", "SM_SYMBOL_NAME"]
 
 
-def _dhan_master_body():
-    def row(**kw):
-        r = [""] * len(DHAN_FULL_HEADER)
-        r[DHAN_FULL_HEADER.index("SEM_EXM_EXCH_ID")] = kw.get("exch", "NSE")
-        r[DHAN_FULL_HEADER.index("SEM_SMST_SECURITY_ID")] = kw["sec"]
-        r[DHAN_FULL_HEADER.index("SEM_INSTRUMENT_NAME")] = kw["inst"]
-        r[DHAN_FULL_HEADER.index("SEM_TRADING_SYMBOL")] = kw["tsym"]
-        r[DHAN_FULL_HEADER.index("SEM_LOT_UNITS")] = kw.get("lot", "1.0")
-        r[DHAN_FULL_HEADER.index("SEM_EXPIRY_DATE")] = kw.get("expiry", "")
-        r[DHAN_FULL_HEADER.index("SEM_STRIKE_PRICE")] = kw.get("strike", "")
-        r[DHAN_FULL_HEADER.index("SEM_OPTION_TYPE")] = kw.get("opt", "")
-        r[DHAN_FULL_HEADER.index("SEM_TICK_SIZE")] = "0.05"
-        return r
+def _dhan_row(**kw):
+    r = [""] * len(DHAN_FULL_HEADER)
+    r[DHAN_FULL_HEADER.index("SEM_EXM_EXCH_ID")] = kw.get("exch", "NSE")
+    r[DHAN_FULL_HEADER.index("SEM_SMST_SECURITY_ID")] = kw["sec"]
+    r[DHAN_FULL_HEADER.index("SEM_INSTRUMENT_NAME")] = kw["inst"]
+    r[DHAN_FULL_HEADER.index("SEM_TRADING_SYMBOL")] = kw["tsym"]
+    r[DHAN_FULL_HEADER.index("SEM_LOT_UNITS")] = kw.get("lot", "1.0")
+    r[DHAN_FULL_HEADER.index("SEM_EXPIRY_DATE")] = kw.get("expiry", "")
+    r[DHAN_FULL_HEADER.index("SEM_STRIKE_PRICE")] = kw.get("strike", "")
+    r[DHAN_FULL_HEADER.index("SEM_OPTION_TYPE")] = kw.get("opt", "")
+    r[DHAN_FULL_HEADER.index("SEM_TICK_SIZE")] = "0.05"
+    return r
 
+
+def _dhan_master_body():
     return _csv(DHAN_FULL_HEADER, [
-        row(sec="132500", inst="EQUITY", tsym="RELIANCE"),
-        row(sec="132599", inst="FUTSTK", tsym="RELIANCE-Dec2026-FUT", lot="500.0",
-            expiry="2026-12-29 14:30:00", strike="-0.01000", opt="XX"),
-        row(sec="139999", inst="FUTIDX", tsym="NIFTY-Jan2027-FUT", lot="75.0",
-            expiry="2027-01-28 15:30:00", strike="-0.01000", opt="XX"),
-        row(sec="578249", inst="FUTCOM", tsym="NATURALGAS-28Dec2026-FUT",
-            lot="1.0", expiry="2026-12-28 23:30:00", strike="0.0", opt="XX",
-            exch="MCX"),
+        _dhan_row(sec="132500", inst="EQUITY", tsym="RELIANCE"),
+        _dhan_row(sec="132599", inst="FUTSTK", tsym="RELIANCE-Dec2026-FUT",
+                  lot="500.0", expiry="2026-12-29 14:30:00",
+                  strike="-0.01000", opt="XX"),
+        _dhan_row(sec="139999", inst="FUTIDX", tsym="NIFTY-Jan2027-FUT",
+                  lot="75.0", expiry="2027-01-28 15:30:00",
+                  strike="-0.01000", opt="XX"),
+        _dhan_row(sec="578249", inst="FUTCOM", tsym="NATURALGAS-28Dec2026-FUT",
+                  lot="1.0", expiry="2026-12-28 23:30:00", strike="0.0",
+                  opt="XX", exch="MCX"),
     ])
 
 
@@ -308,6 +311,61 @@ def test_quant_master_joins_both_brokers(settings, fake_s3):
               and r[ix["underlying"]] == "NIFTY"]
     assert len(orphan) == 1
     assert orphan[0][ix["dhan_security_id"]] == "139999"
+
+
+def test_quant_master_joins_hyphenated_underlying(settings, fake_s3):
+    """Dhan trading symbols embed the underlying before the expiry suffix:
+    BAJAJ-AUTO-Jan2027-FUT must join to NSE:BAJAJ-AUTO27JANFUT (splitting on
+    the first '-' would yield 'BAJAJ' and leave dhan_security_id empty)."""
+    import datetime as dt
+    import zoneinfo
+    tz = zoneinfo.ZoneInfo("Asia/Kolkata")
+    expiry = str(int(dt.datetime(2027, 1, 25, 15, 30, tzinfo=tz).timestamp()))
+    segments = {
+        "NSE_FO": [
+            _fyers_row_full("NSE:BAJAJ-AUTO27JANFUT",
+                            "BAJAJ-AUTO 25 Jan 27 FUT", "BAJAJ-AUTO",
+                            expiry, "-1.0", "XX", lot="75"),
+            _fyers_row_full("NSE:BAJAJ-AUTO27JAN9000CE",
+                            "BAJAJ-AUTO 25 Jan 27 9000 CE", "BAJAJ-AUTO",
+                            expiry, "9000.0", "CE", lot="75"),
+        ],
+    }
+    files = {}
+    for label in ("NSE_CD", "NSE_FO", "NSE_COM", "NSE_CM",
+                  "BSE_CM", "BSE_FO", "MCX_COM"):
+        rows = segments.get(label) or [
+            _fyers_row_full(f"NSE:{label}-{i}-EQ", f"{label} filler {i}",
+                            f"{label}{i}", "", "-1.0", "XX", lot="1")
+            for i in range(12)]
+        files[f"https://public.fyers.in/sym_details/{label}.csv"] = \
+            _fyers_segment(rows)
+    dhan_rows = [_dhan_row(sec=str(5000 + i), inst="EQUITY",
+                           tsym=f"STOCK{i}") for i in range(100)]
+    dhan_rows += [
+        _dhan_row(sec="9001", inst="FUTSTK", tsym="BAJAJ-AUTO-Jan2027-FUT",
+                  lot="75.0", expiry="2027-01-25 15:30:00",
+                  strike="-0.01000", opt="XX"),
+        _dhan_row(sec="9002", inst="OPTSTK",
+                  tsym="BAJAJ-AUTO-Jan2027-9000-CE", lot="75.0",
+                  expiry="2027-01-25 15:30:00", strike="9000", opt="CE"),
+    ]
+    files["https://images.dhan.co/api-data/api-scrip-master.csv"] = \
+        _csv(DHAN_FULL_HEADER, dhan_rows)
+    svc = _service(settings, fake_s3, files)
+    svc.refresh("dhan")
+    svc.refresh("fyers")
+    result = svc.build_quant_master()
+
+    import gzip
+    rows = list(csv.reader(io.StringIO(gzip.decompress(
+        fake_s3.objects[result["key"]]["body"]).decode())))
+    ix = {c: i for i, c in enumerate(rows[0])}
+    by_symbol = {r[ix["symbol"]]: r for r in rows[1:]}
+    fut = by_symbol["NSE:BAJAJ-AUTO27JANFUT"]
+    assert fut[ix["dhan_security_id"]] == "9001"
+    opt = by_symbol["NSE:BAJAJ-AUTO27JAN9000CE"]
+    assert opt[ix["dhan_security_id"]] == "9002"
 
 
 def test_quant_master_requires_both_masters(settings, fake_s3):
