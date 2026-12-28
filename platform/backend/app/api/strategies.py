@@ -189,13 +189,31 @@ def live_positions(principal: Principal = Depends(get_current_user),
 
 
 @router.get("/closed-trades")
-def closed_trades(principal: Principal = Depends(get_current_user),
+def closed_trades(date: str | None = None,
+                  principal: Principal = Depends(get_current_user),
                   svc: StrategyService = Depends(get_strategy_service)) -> dict:
-    """Realized trades across the caller's strategies.
+    """Realized trades across the caller's strategies — TODAY's (IST) EXITs.
 
     The DFA passbook's trade ledger is the strategy's own record of every
-    entry/exit; this returns the EXITs (the round-trips), newest first."""
+    entry/exit; this returns today's EXITs (the round-trips), newest first.
+    Pass ``?date=YYYY-MM-DD`` to look at another IST day."""
+    import datetime as _dt
     import json
+    import zoneinfo
+
+    ist = zoneinfo.ZoneInfo("Asia/Kolkata")
+    day = date or _dt.datetime.now(ist).strftime("%Y-%m-%d")
+
+    def _ist_day(ts) -> str:
+        if not ts:
+            return ""
+        try:
+            dt = _dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_dt.timezone.utc)
+            return dt.astimezone(ist).strftime("%Y-%m-%d")
+        except ValueError:
+            return str(ts)[:10]
 
     out = []
     for doc in svc.list(principal=principal, page_size=1000).strategies:
@@ -209,6 +227,8 @@ def closed_trades(principal: Principal = Depends(get_current_user),
         for t in (state.get("trades") or []):
             if t.get("kind") != "EXIT":
                 continue
+            if _ist_day(t.get("ts")) != day:
+                continue
             out.append({"strategy_id": doc.strategy_id,
                         "strategy_name": doc.name,
                         "broker": doc.order_broker,
@@ -219,7 +239,7 @@ def closed_trades(principal: Principal = Depends(get_current_user),
                         "avg_price": t.get("avg_price"),
                         "realized": t.get("realized")})
     out.sort(key=lambda t: str(t.get("ts") or ""), reverse=True)
-    return {"trades": out[:200]}
+    return {"trades": out[:200], "date": day}
 
 
 @router.get("/{strategy_id}", response_model=StrategyDocument)

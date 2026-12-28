@@ -338,7 +338,7 @@ export function PositionsPanel() {
       ) : (
         closedShown.length === 0 ? (
           <div className="text-sm text-slate-500">
-            No closed {mode === "all" ? "" : mode} trades yet
+            No closed {mode === "all" ? "" : mode} trades today
           </div>
         ) : (
           <table className="w-full text-sm">
@@ -390,7 +390,7 @@ export function PositionsPanel() {
       <div className="text-xs text-slate-500 mt-2">
         {view === "open"
           ? "Marked to the live tick feed. The Funds tab stays the realized ledger."
-          : "Realized round-trips from each strategy's DFA trade ledger (gross of charges; the Funds tab folds them daily)."}
+          : "Today's realized round-trips from each strategy's DFA trade ledger (gross of charges; the Funds tab folds them daily)."}
       </div>
     </div>
   );
