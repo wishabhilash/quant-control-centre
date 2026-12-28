@@ -115,6 +115,20 @@ def test_fyers_quote_returns_ltp():
     assert q["ltp"] == 812.5
 
 
+def test_fyers_quote_inner_error_is_loud():
+    # Expired/unknown symbols come back HTTP 200 with an inner error and no
+    # lp — must raise instead of silently returning ltp 0.
+    t = FakeTransport({"s": "ok", "d": [{
+        "n": "MCX:SILVERM26DECFUT",
+        "v": {"n": "MCX:SILVERM26DECFUT",
+              "errmsg": "Please provide a valid symbol",
+              "code": -300, "s": "error"},
+        "s": "ok"}]})
+    client = FyersDataClient("C", "T", transport=t)
+    with pytest.raises(DataError, match="valid symbol"):
+        client.quote("MCX:SILVERM26DECFUT")
+
+
 def test_dhan_history_translates_via_the_master(tmp_path, monkeypatch):
     import csv, io
     rc = tmp_path / "runtime_config.json"

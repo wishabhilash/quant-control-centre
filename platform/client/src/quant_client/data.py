@@ -208,8 +208,18 @@ class FyersDataClient(DataClient):
                 f"Fyers quote failed for {symbol}: "
                 f"{payload.get('message', payload)}")
         entry = payload["d"][0]
+        v = entry.get("v") or {}
+        # Fyers returns HTTP 200 with an inner error for an expired/unknown
+        # symbol (e.g. ``{"errmsg": "Please provide a valid symbol",
+        # "code": -300, "s": "error"}``). Treat that as a loud failure — a
+        # silent ltp=0 would make a stop check skip the position.
+        if (entry.get("s") == "error" or v.get("s") == "error"
+                or v.get("errmsg") or v.get("code") == -300):
+            raise DataError(
+                f"Fyers quote failed for {symbol}: "
+                f"{v.get('errmsg') or payload.get('message') or entry}")
         return {"symbol": symbol,
-                "ltp": float((entry.get("v") or {}).get("lp", 0.0) or 0.0),
+                "ltp": float(v.get("lp", 0.0) or 0.0),
                 "raw": entry}
 
 
