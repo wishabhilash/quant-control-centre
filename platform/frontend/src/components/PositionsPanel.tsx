@@ -17,10 +17,12 @@ import type { TickEvent } from "../types/strategy";
  * those may crash the panel.
  */
 
-// MCX contract multipliers (units per lot) — mirrors the backend map.
+// MCX contract multipliers (units per lot) — mirrors the backend map
+// (quant_client.instruments). Gold is quoted per 10 g: GOLD (1 kg) = 100,
+// GOLDM (100 g) = 10. Silver per kg: SILVER (30 kg) = 30, SILVERM (5 kg) = 5.
 const MULTIPLIERS: Record<string, number> = {
   NATURALGAS: 1250, NATGASMINI: 250, CRUDEOIL: 100, CRUDEOILM: 10,
-  GOLD: 1000, GOLDM: 100, SILVER: 30, SILVERM: 5, SILVERMIC: 1,
+  GOLD: 100, GOLDM: 10, SILVER: 30, SILVERM: 5, SILVERMIC: 1,
   COPPER: 2500, ZINC: 5000, ALUMINIUM: 5000, LEAD: 5000, NICKEL: 1500,
 };
 
