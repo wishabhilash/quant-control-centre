@@ -125,3 +125,37 @@ def test_exit_waits_and_releases(tmp_path):
     res = b.exit(_req(side=SIDE_SELL), timeout=5)
     assert res.status == "TRADED"
     assert b.available() == 200000.0 + 120.0     # released + P&L
+
+
+class TestShortEntriesAreSigned:
+    """Dec 30 regression: a DFA short was booked as a phantom LONG (+qty) —
+    the panel showed inverted P&L and the exit would have realized the wrong
+    sign into the balance. enter() must sign the fill by order side."""
+
+    def _script(self, entry_price, cover_price):
+        return ScriptedClient(snapshots=[
+            {"orderStatus": "TRADED", "averageTradedPrice": entry_price,
+             "filledQty": 1425},
+            {"orderStatus": "TRADED", "averageTradedPrice": cover_price,
+             "filledQty": 1425},
+        ])
+
+    def test_short_entry_books_negative_qty(self, tmp_path):
+        client = self._script(400.85, 398.00)
+        b = _session(tmp_path, client)
+        b.enter(_req(side=SIDE_SELL, qty=1425))
+        pos = b.dfa.positions()[SYMBOL]
+        assert pos["qty"] == -1425
+        assert pos["avg_price"] == 400.85
+
+    def test_profitable_short_cover_realizes_positive(self, tmp_path):
+        client = self._script(400.85, 398.00)
+        b = _session(tmp_path, client)
+        b.enter(_req(side=SIDE_SELL, qty=1425))
+        b.exit(_req(side=SIDE_BUY, qty=1425))
+        assert SYMBOL not in b.dfa.positions()          # flat
+        ledger = [t for t in b.dfa._state.get("trades", [])
+                  if t["kind"] == "EXIT"]
+        assert ledger[-1]["realized"] == pytest.approx(
+            (400.85 - 398.00) * 1425)                   # +4,061.25, not negative
+        assert b.dfa.balance > 200000.0                 # folded INTO the balance

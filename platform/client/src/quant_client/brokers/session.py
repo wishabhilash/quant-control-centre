@@ -28,7 +28,8 @@ import datetime as _dt
 import threading
 from typing import Any, Dict, Optional
 
-from .base import BrokerClient, BrokerError, OrderRequest, OrderResult
+from .base import (BrokerClient, BrokerError, OrderRequest, OrderResult,
+                   SIDE_SELL)
 
 __all__ = ["BrokerSession", "Broker"]
 
@@ -96,8 +97,15 @@ class BrokerSession:
                                           fallback_to_market)
         if result.filled_qty > 0:
             filled = int(result.filled_qty)
+            # Shorts must be SIGNED into the passbook (qty < 0) — brokers
+            # report fill quantities as positive regardless of side, and the
+            # passbook's realized-P&L math keys off the stored position's
+            # sign. Without this, every short is booked as a phantom long:
+            # the panel shows inverted P&L and the exit realizes the wrong
+            # sign into the balance. (First live short surfaced this Dec 30.)
+            sign = -1 if req.side == SIDE_SELL else 1
             reserve = need * filled / max(int(req.quantity), 1)
-            self.dfa.record_entry(result.tag_id, req.symbol, filled,
+            self.dfa.record_entry(result.tag_id, req.symbol, filled * sign,
                                   float(result.traded_price or 0.0), reserve)
         return result
 
