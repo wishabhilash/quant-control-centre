@@ -284,12 +284,14 @@ def ensure_production_https(request: Request, settings: Settings = Depends(get_s
 
 # --- paper-broker tokens (strategy → platform) --------------------------------
 def issue_paper_token(user_id: str, strategy_id: str, settings: Settings,
-                      ttl_seconds: int = 12 * 3600) -> str:
-    """A short-lived token scoped to ONE strategy's paper trading.
+                      ttl_seconds: int = 24 * 3600) -> str:
+    """A 24-hour token scoped to ONE strategy's paper trading.
 
-    The runner injects it into the runtime config; the paper-broker routes
-    accept only this kind of token, so a strategy can trade its own paper
-    account and nothing else."""
+    Matches the real brokers' convention (Dhan/Fyers issue 24h tokens): a
+    full trading session must never outlive its credential. The runner
+    injects it into the runtime config; the paper-broker routes accept only
+    this kind of token, so a strategy can trade its own paper account and
+    nothing else."""
     payload = {"sub": user_id, "sid": strategy_id, "kind": "paper",
                "iat": int(time.time()),
                "exp": int(time.time()) + int(ttl_seconds)}
