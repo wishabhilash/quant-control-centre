@@ -244,8 +244,8 @@ notify("supertrend flip — exiting at 255.0 (+2.0%)")
   (`TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID`). Nothing anywhere → skipped
   (`False`), quietly.
 - Returns `True` when dispatched. Failures (bad token, network down) are
-  logged, never raised — **never gate an order on `notify()`'s return**; it
-  is best-effort by design.
+  **silent** — no log lines, never raised — **never gate an order on
+  `notify()`'s return**; it is best-effort by design.
 - The owner saves their token/chat_id once (dashboard: Settings →
   Notifications), and a test button there proves the wiring.
 - A strategy with its own bot can pin credentials explicitly, once at

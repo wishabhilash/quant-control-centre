@@ -92,7 +92,7 @@ Credential resolution, quietest-first: `configure_notify()` → the
 platform-injected runtime config's `notifications` section (the owner's
 saved Telegram settings — dashboard: **Settings → Notifications**) → the
 environment (`TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID`). Nothing anywhere → the
-dispatch is skipped (`False`), never raised. Best-effort by design: never
-gate an order on the return value.
+dispatch is skipped (`False`), never raised, **never logged** — failures are
+silent. Best-effort by design: never gate an order on the return value.
 
 Requires quant-client ≥ 0.18.0.

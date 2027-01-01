@@ -73,7 +73,7 @@ def test_configure_notify_wins_over_everything(monkeypatch, capture_post,
     assert capture_post["payload"]["chat_id"] == "EXPLICIT-CHAT"
 
 
-def test_notify_skips_without_credentials(monkeypatch):
+def test_notify_skips_without_credentials(monkeypatch, caplog):
     monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     monkeypatch.delenv("QUANT_RUNTIME_CONFIG", raising=False)
@@ -82,10 +82,12 @@ def test_notify_skips_without_credentials(monkeypatch):
         pytest.fail("must not post")
 
     monkeypatch.setattr(requests, "post", boom)
-    assert notify("hello") is False
+    with caplog.at_level("DEBUG"):
+        assert notify("hello") is False
+    assert caplog.records == [], "a skip must be SILENT (no log lines)"
 
 
-def test_notify_returns_false_on_api_error(monkeypatch, capture_post):
+def test_notify_returns_false_on_api_error_silently(monkeypatch, caplog):
     monkeypatch.setenv("TELEGRAM_TOKEN", "TOK")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "CHAT")
 
@@ -93,10 +95,12 @@ def test_notify_returns_false_on_api_error(monkeypatch, capture_post):
         status_code = 401
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: Bad())
-    assert notify("hello") is False
+    with caplog.at_level("DEBUG"):
+        assert notify("hello") is False
+    assert caplog.records == [], "an API failure must be SILENT"
 
 
-def test_notify_swallows_request_errors(monkeypatch):
+def test_notify_swallows_request_errors_silently(monkeypatch, caplog):
     monkeypatch.setenv("TELEGRAM_TOKEN", "TOK")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "CHAT")
 
@@ -104,7 +108,9 @@ def test_notify_swallows_request_errors(monkeypatch):
         raise OSError("network down")
 
     monkeypatch.setattr(requests, "post", boom)
-    assert notify("hello") is False
+    with caplog.at_level("DEBUG"):
+        assert notify("hello") is False
+    assert caplog.records == [], "a network failure must be SILENT"
 
 
 def test_runtime_config_without_notifications_falls_through(monkeypatch,
