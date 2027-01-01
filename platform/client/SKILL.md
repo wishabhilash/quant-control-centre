@@ -23,6 +23,7 @@ Every strategy is a project with a `main.py` (the fixed entry point) exposing
 1. the Configuration-tab parameters,
 2. the platform's runtime config (`QUANT_RUNTIME_CONFIG`): `strategy_id`,
    `brokers` (daily-refreshed access tokens), `data` (tick gateway),
+   `notifications` (the owner's saved Telegram settings),
 3. the schedule's arguments (`--key value` → `config["key"]`).
 
 ```python
@@ -226,7 +227,32 @@ The file lives next to the runtime config (the strategy's own directory); it
 survives deploys and is visible in the dashboard's runtime files. The DFA
 passbook (`dfa_state.json`) is separate and platform-managed — never write it.
 
-## 9. Scheduling and runs
+## 9. Telegram notifications — `notify`
+
+One call, styled Markdown to the strategy owner's phone:
+
+```python
+from quant_client import notify
+
+notify("*NATURALGAS* gap entry: BUY 5 @ 250.0 (+2.1% gap)")
+notify("supertrend flip — exiting at 255.0 (+2.0%)")
+```
+
+- Credential resolution, quietest-first: `configure_notify()` → the runtime
+  config's `notifications` section (**the owner's saved Telegram settings**,
+  injected at launch from Settings → Notifications) → the environment
+  (`TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID`). Nothing anywhere → skipped
+  (`False`), quietly.
+- Returns `True` when dispatched. Failures (bad token, network down) are
+  logged, never raised — **never gate an order on `notify()`'s return**; it
+  is best-effort by design.
+- The owner saves their token/chat_id once (dashboard: Settings →
+  Notifications), and a test button there proves the wiring.
+- A strategy with its own bot can pin credentials explicitly, once at
+  startup: `configure_notify(token, chat_id)` — it outranks the injected
+  settings.
+
+## 10. Scheduling and runs
 
 - Schedules are cron expressions (5- or 6-field, timezone per schedule,
   default `Asia/Kolkata`). The schedule's `command` becomes `main.py` args:
@@ -236,7 +262,7 @@ passbook (`dfa_state.json`) is separate and platform-managed — never write it.
 - The kill switch (`config["kill_switch"]`) blocks new orders; check it before
   entering.
 
-## 10. A complete example (BTST-shaped)
+## 11. A complete example (BTST-shaped)
 
 ```python
 def run(config):
@@ -264,7 +290,7 @@ def run(config):
         print("exited:", res.order_id, res.status)
 ```
 
-## 11. Checklist before deploying
+## 12. Checklist before deploying
 
 - [ ] `main.py` calls `run(load_config())` under `__main__`.
 - [ ] Symbols are Fyers notation; no broker ids anywhere.
@@ -272,3 +298,4 @@ def run(config):
 - [ ] Stale-feed and broker errors are allowed to surface.
 - [ ] The strategy works with `DRY_RUN`-style parameters before real money.
 - [ ] The allocation is set (Configuration tab) — schedules cannot arm without it.
+- [ ] Want Telegram alerts? `from quant_client import notify` — the owner saves their token in Settings → Notifications.

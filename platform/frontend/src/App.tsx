@@ -7,7 +7,7 @@ import { StrategyWorkspace } from "./components/StrategyWorkspace";
 import { AuthScreen } from "./components/AuthScreen";
 import { BrokersPage } from "./pages/BrokersPage";
 import { TickDataPage } from "./pages/TickDataPage";
-import { AccountSettings } from "./pages/AccountSettings";
+import { SettingsPage } from "./pages/SettingsPage";
 import { SystemSettings } from "./pages/SystemSettings";
 import { UsersPage } from "./pages/UsersPage";
 import { CopyTradingPage } from "./pages/CopyTradingPage";
@@ -79,7 +79,7 @@ export default function App() {
         )}
         {route.name === "symbol-masters" && <SymbolMastersPage />}
         {route.name === "paper-account" && <PaperAccountPage />}
-        {route.name === "account" && <AccountSettings />}
+        {route.name === "account" && <SettingsPage />}
         {route.name === "settings" && <SystemSettings />}
         {route.name === "users" && <UsersPage />}
         {route.name === "copy-trading" && <CopyTradingPage />}

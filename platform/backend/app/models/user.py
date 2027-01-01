@@ -37,6 +37,13 @@ class UserRecord(ApiModel):
     # None until the first change (old documents round-trip fine).
     password_changed_at: Optional[str] = None
 
+    # Telegram notification settings (the Notifications tab). The token is
+    # the customer's own bot token; dispatch resolves saved-settings first,
+    # then the environment, and skips quietly when neither exists.
+    telegram_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    telegram_enabled: bool = True
+
 
 class PublicUser(ApiModel):
     """What the API returns about a user (never the hash)."""
@@ -53,6 +60,21 @@ class AccountInfo(PublicUser):
     created_at: Optional[str] = None
     last_login_at: Optional[str] = None
     strategy_count: int = 0
+
+
+class NotificationSettings(ApiModel):
+    """The Notifications tab's saved Telegram configuration."""
+
+    telegram_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    telegram_enabled: bool = True
+
+
+class NotificationTestResult(ApiModel):
+    """The verdict of a test dispatch from the Notifications tab."""
+
+    sent: bool
+    detail: str = ""
 
 
 class AdminUser(PublicUser):

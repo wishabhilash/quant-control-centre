@@ -183,6 +183,24 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  // --- Notifications (Settings page > Notifications tab) -------------------
+  /** The saved Telegram settings (token/chat_id/enabled). */
+  notifications: () =>
+    request<{ telegram_token: string | null; telegram_chat_id: string | null;
+              telegram_enabled: boolean }>(`/auth/notifications`),
+  /** Save the Telegram settings for the signed-in customer. */
+  saveNotifications: (body: {
+    telegram_token: string | null; telegram_chat_id: string | null;
+    telegram_enabled: boolean }) =>
+    request<{ telegram_token: string | null; telegram_chat_id: string | null;
+              telegram_enabled: boolean }>(`/auth/notifications`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  /** Dispatch a test message with the saved settings; returns the verdict. */
+  testNotifications: () =>
+    request<{ sent: boolean; detail: string }>(`/auth/notifications/test`,
+                                               { method: "POST" }),
   /** Whether this deployment requires a session token. */
   status: () => request<{ auth_enabled: boolean; signup_enabled: boolean }>(`/auth/status`),
 };

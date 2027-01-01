@@ -67,7 +67,8 @@ def file_lock(lock_path: Path, blocking: bool = True):
 
 class ProcessService:
     def __init__(self, settings: Settings | None = None, strategy_service=None,
-                 broker_service=None, tick_service=None, container_service=None):
+                 broker_service=None, tick_service=None, container_service=None,
+                 user_service=None):
         self.settings = settings or get_settings()
         self.strategy_service = strategy_service or StrategyService()
         # Optional broker-token provider: when the strategy's owner has a
@@ -80,6 +81,11 @@ class ProcessService:
         # Optional container provider (RUNTIME_ISOLATION=container): builds
         # and stops per-strategy images. None → process isolation only.
         self.container_service = container_service
+        # Optional user-service provider: the owner's saved Telegram settings
+        # are injected as the runtime config's ``notifications`` section (the
+        # strategy-side ``quant_client.notify()`` reads it). None → no
+        # injection (tests, unit use).
+        self.user_service = user_service
         self.state_dir = settings.state_dir_path()
         self.locks_dir = settings.locks_dir_path()
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -469,6 +475,9 @@ class ProcessService:
             # config["data"]["gateway"]["<broker>"]["channel"] — never a
             # hard-coded channel or a socket of its own.
             "data": self._data_section(doc),
+            # The owner's saved Telegram settings: the strategy-side
+            # quant_client.notify() resolves them (then the environment).
+            "notifications": self._notifications_section(doc),
         }
         # The strategy's virtual sub-account: the DFA gates every entry on
         # this capital. Absent for unallocated copies (they cannot arm
@@ -552,6 +561,32 @@ class ProcessService:
             )
             self._log(doc.strategy_id,
                       f"BROKER: access tokens injected: {injected}")
+        return section
+
+    def _notifications_section(self, doc) -> dict:
+        """The owner's saved Telegram settings (the strategy-side
+        ``quant_client.notify()`` dispatch), or ``{}`` when none / disabled /
+        unavailable — like ``_broker_section``, a broken lookup must not stop
+        a run.
+        """
+        if self.user_service is None or not doc.owner_id:
+            return {}
+        try:
+            record = self.user_service.get_by_id(doc.owner_id)
+            if (record is None or not record.telegram_enabled
+                    or not record.telegram_token
+                    or not record.telegram_chat_id):
+                return {}
+            section = {"telegram_token": record.telegram_token,
+                       "telegram_chat_id": record.telegram_chat_id}
+        except Exception as exc:  # noqa: BLE001 — a lookup must not stop a run
+            self._log(doc.strategy_id,
+                      f"NOTIFICATIONS: settings unavailable "
+                      f"({type(exc).__name__})", tag="ERROR")
+            return {}
+        self._log(doc.strategy_id,
+                  "NOTIFICATIONS: telegram settings injected "
+                  "(chat_id ends ...%s)" % section["telegram_chat_id"][-4:])
         return section
 
     def _data_section(self, doc) -> dict:

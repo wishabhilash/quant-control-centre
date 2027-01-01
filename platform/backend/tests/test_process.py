@@ -4,6 +4,8 @@ The fixed entry point (``main.py``) is launched with a schedule's ``command``
 split into an argument array — never a single interpolated shell string
 (golden rule 6, no shell).
 """
+import json
+
 from app.models.strategy import StrategyCreate
 from app.services.process_service import ProcessService
 
@@ -271,3 +273,59 @@ def test_runtime_config_carries_the_effective_flag(strategy_service, settings, m
     svc.start(sid, schedule_id="SCH-001")
     payload = json.loads(svc.runtime_config_path(sid).read_text())
     assert payload["runtime"]["allow_concurrent_runs"] is True
+
+
+def test_runtime_config_carries_the_owner_telegram_settings(
+        strategy_service, settings, user_service, fake_s3, monkeypatch):
+    """DOUBLE-mode alerts: the runtime config injects the OWNER's saved
+    Telegram settings as the ``notifications`` section, so the strategy's
+    ``quant_client.notify()`` dispatches with per-customer credentials."""
+    from app.models.user import NotificationSettings, SignupRequest
+    from app.services.process_service import ProcessService
+
+    user = user_service.signup(SignupRequest(
+        full_name="Owner One", mobile="9000000099", password="pass-123456"))
+    user_service.save_notification_settings(
+        user.user.user_id, NotificationSettings(
+            telegram_token="SAVED-TOK", telegram_chat_id="SAVED-CHAT"))
+
+    from app.models.strategy import StrategyCreate
+    doc = strategy_service.create(StrategyCreate(
+        name="Notify Me", files={"main.py": "print(1)"}))
+    # ownership: the created document belongs to nobody until assigned —
+    # assign it to the user who saved the settings
+    doc.owner_id = user.user.user_id
+    strategy_service.store.update_document(doc)
+    doc = strategy_service.get(doc.strategy_id)
+    doc.deployment.status = "deployed"
+    strategy_service.store.update_document(doc)
+    venv_bin = settings.strategies_dir_path() / doc.strategy_id / ".venv" / "bin"
+    venv_bin.mkdir(parents=True, exist_ok=True)
+    (venv_bin / "python").write_text("#!/bin/sh\n")
+
+    calls = _capture_launch(monkeypatch)
+    svc = ProcessService(settings, strategy_service, user_service=user_service)
+    svc.start(doc.strategy_id, schedule_id="SCH-001", command="")
+    assert calls, "expected the launcher to invoke the venv interpreter"
+
+    rc_path = settings.strategies_dir_path() / doc.strategy_id / ".venv" / "share" / "runtime_config.json"
+    payload = json.loads(rc_path.read_text())
+    assert payload["notifications"]["telegram_token"] == "SAVED-TOK"
+    assert payload["notifications"]["telegram_chat_id"] == "SAVED-CHAT"
+
+
+def test_runtime_config_notifications_empty_without_settings(
+        strategy_service, settings, monkeypatch):
+    """No saved Telegram settings -> an empty section (the client falls
+    back to the environment)."""
+    from app.models.strategy import StrategyCreate
+    from app.services.process_service import ProcessService
+
+    sid = _deployed(strategy_service, settings)
+    _capture_launch(monkeypatch)
+    svc = ProcessService(settings, strategy_service)
+    info = svc.start(sid, schedule_id="SCH-001", command="")
+    assert info.state == "running"
+    rc_path = settings.strategies_dir_path() / sid / ".venv" / "share" / "runtime_config.json"
+    payload = json.loads(rc_path.read_text())
+    assert payload["notifications"] == {}

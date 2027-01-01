@@ -12,6 +12,8 @@ from app.core.config import Settings, get_settings
 from app.core.security import Principal, get_current_user
 from app.models.user import (
     AccountInfo,
+    NotificationSettings,
+    NotificationTestResult,
     AuthResponse,
     ChangePasswordRequest,
     PublicUser,
@@ -91,3 +93,28 @@ def change_password(req: ChangePasswordRequest,
                                    req.new_password)
     except AuthError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.get("/notifications", response_model=NotificationSettings)
+def get_notifications(user: Principal = Depends(get_current_user),
+                      svc: UserService = Depends(get_user_service)
+                      ) -> NotificationSettings:
+    """The customer's saved Telegram settings (Notifications tab)."""
+    return svc.notification_settings(user.user_id)
+
+
+@router.put("/notifications", response_model=NotificationSettings)
+def save_notifications(req: NotificationSettings,
+                       user: Principal = Depends(get_current_user),
+                       svc: UserService = Depends(get_user_service)
+                       ) -> NotificationSettings:
+    """Save the Telegram token / chat_id (and enabled flag)."""
+    return svc.save_notification_settings(user.user_id, req)
+
+
+@router.post("/notifications/test", response_model=NotificationTestResult)
+def test_notifications(user: Principal = Depends(get_current_user),
+                       svc: UserService = Depends(get_user_service)
+                       ) -> NotificationTestResult:
+    """Dispatch a test message so the tab can prove the wiring."""
+    return svc.send_test_notification(user.user_id)

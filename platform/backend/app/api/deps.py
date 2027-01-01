@@ -124,7 +124,7 @@ def get_scheduler_service() -> SchedulerService:
 def get_process_service() -> ProcessService:
     return ProcessService(get_settings(), get_strategy_service(),
                           get_broker_service(), get_tick_service(),
-                          get_container_service())
+                          get_container_service(), get_user_service())
 
 
 @lru_cache

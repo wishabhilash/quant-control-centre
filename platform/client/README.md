@@ -76,3 +76,23 @@ data's real lifetime:
 The failure mode to avoid: refactoring a position-coupled `ensure` into a
 with-block "for tidiness" — the scope exit silently unsubscribes a symbol
 something else still needs.
+
+## Telegram notifications
+
+One call from any strategy — styled Markdown to the owner's phone:
+
+```python
+from quant_client import notify
+
+notify("*NATURALGAS* exit filled @ 259.3 — +2.1% on the leg")  # -> True when dispatched
+configure_notify(token, chat_id)   # optional explicit wiring, once at startup
+```
+
+Credential resolution, quietest-first: `configure_notify()` → the
+platform-injected runtime config's `notifications` section (the owner's
+saved Telegram settings — dashboard: **Settings → Notifications**) → the
+environment (`TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID`). Nothing anywhere → the
+dispatch is skipped (`False`), never raised. Best-effort by design: never
+gate an order on the return value.
+
+Requires quant-client ≥ 0.18.0.

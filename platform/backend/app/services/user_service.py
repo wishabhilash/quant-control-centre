@@ -12,6 +12,7 @@ from typing import List, Optional
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.services.notify_service import send_telegram_message
 from app.core.security import (
     hash_password,
     issue_token,
@@ -29,6 +30,8 @@ from app.models.user import (
     SignupRequest,
     UserRecord,
     UserStatus,
+    NotificationSettings,
+    NotificationTestResult,
 )
 from app.storage.user_store import UserExistsError, UserNotFoundError, UserStore
 
@@ -218,6 +221,71 @@ class UserService:
             created_at=record.created_at, last_login_at=record.last_login_at,
             strategy_count=self._strategy_count(user_id),
         )
+
+    # --- notifications -------------------------------------------------------
+    def notification_settings(self, user_id: str) -> NotificationSettings:
+        """The customer's saved Telegram settings (None when never saved)."""
+        record = self.get_by_id(user_id)
+        if record is None:
+            raise AuthError(f"no user with id {user_id}")
+        return NotificationSettings(
+            telegram_token=record.telegram_token,
+            telegram_chat_id=record.telegram_chat_id,
+            telegram_enabled=record.telegram_enabled,
+        )
+
+    def save_notification_settings(self, user_id: str,
+                                   settings: NotificationSettings
+                                   ) -> NotificationSettings:
+        record = self.get_by_id(user_id)
+        if record is None:
+            raise AuthError(f"no user with id {user_id}")
+        record.telegram_token = settings.telegram_token or None
+        record.telegram_chat_id = settings.telegram_chat_id or None
+        record.telegram_enabled = settings.telegram_enabled
+        self.store.update(record)
+        log.info("NOTIFICATIONS saved for user %s (enabled=%s)",
+                 user_id, record.telegram_enabled)
+        return self.notification_settings(user_id)
+
+    def send_user_notification(self, user_id: str, text: str) -> bool:
+        """Dispatch a customer-scoped alert: saved settings first, then the
+        environment. False when disabled or no credentials exist anywhere —
+        a missing alert must never break a trade flow."""
+        record = self.get_by_id(user_id)
+        if record is None:
+            return False
+        if not record.telegram_enabled:
+            log.info("Telegram notifications disabled for %s — skipping",
+                     user_id)
+            return False
+        return send_telegram_message(
+            text, token=record.telegram_token,
+            chat_id=record.telegram_chat_id)
+
+    def send_test_notification(self, user_id: str) -> NotificationTestResult:
+        """Dispatch a test message with the customer's saved settings (env
+        fallback) so the Notifications tab can prove the wiring."""
+        record = self.get_by_id(user_id)
+        if record is None:
+            raise AuthError(f"no user with id {user_id}")
+        if not record.telegram_enabled:
+            return NotificationTestResult(
+                sent=False, detail="Telegram notifications are disabled")
+        token = record.telegram_token or os.environ.get("TELEGRAM_TOKEN")
+        chat_id = record.telegram_chat_id or os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat_id:
+            return NotificationTestResult(
+                sent=False,
+                detail="No Telegram credentials saved (and none in the "
+                       "environment)")
+        sent = send_telegram_message(
+            "*Quant Control Centre* — test notification ✅", token=token,
+            chat_id=chat_id)
+        return NotificationTestResult(
+            sent=sent,
+            detail="dispatched" if sent else
+            "Telegram API rejected the message — check the token/chat_id")
 
     def _strategy_count(self, user_id: str) -> int:
         try:
