@@ -14,15 +14,17 @@ Credential resolution, quietest-first:
 3. the environment (``TELEGRAM_TOKEN`` / ``TELEGRAM_CHAT_ID``).
 
 Nothing anywhere → the dispatch is skipped (False). A missing alert must
-never break a strategy run: every failure mode is swallowed SILENTLY — no
-log lines, no noise; the return value is the only signal.
+never break a strategy run: every failure mode is swallowed and logged.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 import requests
+
+log = logging.getLogger(__name__)
 
 __all__ = ["notify", "configure_notify"]
 
@@ -65,7 +67,8 @@ def notify(text: str) -> bool:
         token = token or os.environ.get("TELEGRAM_TOKEN")
         chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        return False          # silently: no creds, no noise
+        logging.warning("Telegram credentials missing. Skipping notify().")
+        return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
@@ -75,6 +78,11 @@ def notify(text: str) -> bool:
     }
     try:
         response = requests.post(url, json=payload, timeout=10)
-        return response.status_code == 200
-    except Exception:  # noqa: BLE001 — a notification must never raise
+        if response.status_code != 200:
+            logging.error("Telegram API responded with error code: %s",
+                          response.status_code)
+            return False
+        return True
+    except Exception as e:  # noqa: BLE001 — a notification must never raise
+        logging.error("Failed to transmit Telegram package: %s", e)
         return False

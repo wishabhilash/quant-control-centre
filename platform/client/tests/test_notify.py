@@ -73,7 +73,7 @@ def test_configure_notify_wins_over_everything(monkeypatch, capture_post,
     assert capture_post["payload"]["chat_id"] == "EXPLICIT-CHAT"
 
 
-def test_notify_skips_without_credentials(monkeypatch, caplog):
+def test_notify_skips_without_credentials(monkeypatch):
     monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     monkeypatch.delenv("QUANT_RUNTIME_CONFIG", raising=False)
@@ -82,12 +82,10 @@ def test_notify_skips_without_credentials(monkeypatch, caplog):
         pytest.fail("must not post")
 
     monkeypatch.setattr(requests, "post", boom)
-    with caplog.at_level("DEBUG"):
-        assert notify("hello") is False
-    assert caplog.records == [], "a skip must be SILENT (no log lines)"
+    assert notify("hello") is False
 
 
-def test_notify_returns_false_on_api_error_silently(monkeypatch, caplog):
+def test_notify_returns_false_on_api_error(monkeypatch, capture_post):
     monkeypatch.setenv("TELEGRAM_TOKEN", "TOK")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "CHAT")
 
@@ -95,12 +93,10 @@ def test_notify_returns_false_on_api_error_silently(monkeypatch, caplog):
         status_code = 401
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: Bad())
-    with caplog.at_level("DEBUG"):
-        assert notify("hello") is False
-    assert caplog.records == [], "an API failure must be SILENT"
+    assert notify("hello") is False
 
 
-def test_notify_swallows_request_errors_silently(monkeypatch, caplog):
+def test_notify_swallows_request_errors(monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOKEN", "TOK")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "CHAT")
 
@@ -108,9 +104,7 @@ def test_notify_swallows_request_errors_silently(monkeypatch, caplog):
         raise OSError("network down")
 
     monkeypatch.setattr(requests, "post", boom)
-    with caplog.at_level("DEBUG"):
-        assert notify("hello") is False
-    assert caplog.records == [], "a network failure must be SILENT"
+    assert notify("hello") is False
 
 
 def test_runtime_config_without_notifications_falls_through(monkeypatch,
