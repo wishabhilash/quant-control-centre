@@ -14,7 +14,8 @@ Credential resolution, quietest-first:
 3. the environment (``TELEGRAM_TOKEN`` / ``TELEGRAM_CHAT_ID``).
 
 Nothing anywhere → the dispatch is skipped (False). A missing alert must
-never break a strategy run: every failure mode is swallowed and logged.
+never break a strategy run: the WHOLE body is guarded — notify() never
+raises, whatever the inputs; failures are logged and returned as False.
 """
 from __future__ import annotations
 
@@ -54,9 +55,9 @@ def _runtime_creds() -> tuple[str | None, str | None]:
     return section.get("telegram_token"), section.get("telegram_chat_id")
 
 
-def notify(text: str) -> bool:
-    """Dispatch a Telegram alert. Returns whether it was dispatched — False
-    is a skip or a failure, and by design raises nothing."""
+def _resolve_creds() -> tuple[str | None, str | None]:
+    """configure_notify() → the runtime config's notifications section →
+    the environment."""
     token = _configured["token"]
     chat_id = _configured["chat_id"]
     if not token or not chat_id:
@@ -66,17 +67,35 @@ def notify(text: str) -> bool:
     if not token or not chat_id:
         token = token or os.environ.get("TELEGRAM_TOKEN")
         chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat_id:
-        logging.warning("Telegram credentials missing. Skipping notify().")
-        return False
+    return token, chat_id
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "Markdown",
-    }
+
+def notify(text: str) -> bool:
+    """Dispatch a Telegram alert. Returns whether it was dispatched — False
+    is a skip or a failure, and by design raises nothing.
+
+    Two guard layers: a credential-resolution surprise falls back to the
+    environment; anything else (dispatch, construction, the unknown) is
+    logged and returned as False. notify() NEVER raises."""
     try:
+        try:
+            token, chat_id = _resolve_creds()
+        except Exception as e:  # noqa: BLE001 — resolution must not kill the run
+            logging.error("notify() credential resolution failed: %s — "
+                          "falling back to the environment", e)
+            token = os.environ.get("TELEGRAM_TOKEN")
+            chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat_id:
+            logging.warning("Telegram credentials missing. "
+                            "Skipping notify().")
+            return False
+
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "Markdown",
+        }
         response = requests.post(url, json=payload, timeout=10)
         if response.status_code != 200:
             logging.error("Telegram API responded with error code: %s",
@@ -84,5 +103,5 @@ def notify(text: str) -> bool:
             return False
         return True
     except Exception as e:  # noqa: BLE001 — a notification must never raise
-        logging.error("Failed to transmit Telegram package: %s", e)
+        logging.error("notify() failed: %s", e)
         return False

@@ -117,3 +117,39 @@ def test_runtime_config_without_notifications_falls_through(monkeypatch,
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "ENV-CHAT")
     assert notify("hello") is True
     assert "ENV-TOK" in capture_post["url"]
+
+
+def test_notify_never_raises_even_if_resolution_blows_up(monkeypatch):
+    """The whole body is guarded: a corrupt runtime config (or any surprise
+    during credential resolution) must surface as False, never an
+    exception — the strategy's run must not die over an alert."""
+    import sys
+    notify_mod = sys.modules["quant_client.notify"]   # the real module (the
+    # package attribute "notify" is the function — it shadows the submodule)
+    monkeypatch.setenv("QUANT_RUNTIME_CONFIG", "/nonexistent/does-not-matter")
+    monkeypatch.setenv("TELEGRAM_TOKEN", "ENV-TOK")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "ENV-CHAT")
+    monkeypatch.setattr(notify_mod, "_runtime_creds",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    class Ok:
+        status_code = 200
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Ok())
+    assert notify("hello") is True   # resolution failure -> falls to env
+
+
+def test_notify_returns_false_when_everything_blows_up(monkeypatch):
+    import sys
+    notify_mod = sys.modules["quant_client.notify"]
+    monkeypatch.setenv("QUANT_RUNTIME_CONFIG", "/nonexistent")
+    monkeypatch.setattr(notify_mod, "_runtime_creds",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+
+    def boom(*a, **k):
+        raise OSError("nope")
+
+    monkeypatch.setattr(requests, "post", boom)
+    assert notify("hello") is False
