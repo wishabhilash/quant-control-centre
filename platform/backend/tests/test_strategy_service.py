@@ -183,3 +183,64 @@ def test_unallocated_strategies_never_arm_schedules(strategy_service, settings):
                                        fromlist=["StrategyUpdate"]).StrategyUpdate(
                                 allocation=100000.0))
     assert len(sched.collect_enabled_schedules()) == 1
+
+
+def test_paper_list_funds_derive_from_the_tradebook(strategy_service,
+                                                    settings, fake_s3):
+    """The strategies LIST reads the DFA passbook file — but a PAPER
+    strategy has no passbook; its truth is the paper tradebook. The list
+    must show the tradebook-derived available, matching the Funds tab
+    (the two places used to disagree: list '—', tab a number)."""
+    from app.models.strategy import StrategyCreate
+    from app.storage.paper_store import PaperStore
+
+    doc = strategy_service.create(StrategyCreate(
+        name="Energy Mix", description="d", files={"main.py": "print(1)"},
+        order_broker="paper", allocation=1_000_000.0))
+    ps = PaperStore(storage=fake_s3, settings=settings)
+    acct = ps.get(doc.owner_id or "", doc.strategy_id)
+    acct["trades"] = [
+        {"tag": f"{doc.strategy_id}-1", "ts": "2027-01-01T09:15:00+05:30",
+         "symbol": "MCX:NATURALGAS26DECFUT", "side": "BUY",
+         "quantity": 2, "price": 250.0, "charges": 50.0},
+        {"tag": f"{doc.strategy_id}-1", "ts": "2027-01-01T12:00:00+05:30",
+         "symbol": "MCX:NATURALGAS26DECFUT", "side": "SELL",
+         "quantity": 2, "price": 260.0, "charges": 50.0},
+    ]
+    ps.put(doc.owner_id or "", doc.strategy_id, acct)
+
+    listed = strategy_service.list(principal=None)
+    mine = [x for x in listed.strategies if x.strategy_id == doc.strategy_id]
+    assert mine, "the strategy must be listed"
+    # BUY 2@250 then SELL 2@260 (x1250 multiplier): +24,900 - 100 charges
+    assert mine[0].dfa_available == 1_024_900.0
+
+
+def test_paper_list_funds_none_without_trades(strategy_service, settings):
+    """A paper strategy with no fills has no tradebook truth yet — the list
+    shows None, exactly like the Funds tab."""
+    from app.models.strategy import StrategyCreate
+
+    doc = strategy_service.create(StrategyCreate(
+        name="Paper Quiet", description="d", files={"main.py": "print(1)"},
+        order_broker="paper", allocation=1_000_000.0))
+    listed = strategy_service.list(principal=None)
+    mine = [x for x in listed.strategies if x.strategy_id == doc.strategy_id]
+    assert mine[0].dfa_available is None
+
+
+def test_live_list_funds_still_read_the_passbook(strategy_service, settings):
+    """A live-broker strategy keeps reading the DFA passbook file."""
+    import json
+    from app.models.strategy import StrategyCreate
+
+    doc = strategy_service.create(StrategyCreate(
+        name="Live One", description="d", files={"main.py": "print(1)"},
+        order_broker="dhan", allocation=500_000.0))
+    path = settings.dfa_state_path(doc.strategy_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"balance": 480_000.0, "positions": {
+        "MCX:X": {"reserve": 30_000.0}}}))
+    listed = strategy_service.list(principal=None)
+    mine = [x for x in listed.strategies if x.strategy_id == doc.strategy_id]
+    assert mine[0].dfa_available == 450_000.0

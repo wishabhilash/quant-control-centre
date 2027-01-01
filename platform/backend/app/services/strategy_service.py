@@ -250,16 +250,100 @@ class StrategyService:
             copy_trading=doc.copy_trading,
             copied=doc.copied_from is not None,
             allocation=doc.allocation,
-            dfa_available=self._dfa_available(doc.strategy_id),
+            dfa_available=self._dfa_available(doc),
             order_broker=doc.order_broker,
             data_broker=doc.data_broker,
             source_changed=state["source_changed"],
             leader_updated=state["leader_updated"],
         )
 
-    def _dfa_available(self, strategy_id: str) -> Optional[float]:
-        """The passbook's remaining allocation (None when no passbook yet)."""
+    def paper_funds_state(self, doc: StrategyDocument) -> Optional[dict]:
+        """A PAPER strategy's funds state, derived from the paper tradebook.
+
+        For a paper broker there is no DFA passbook — the tradebook IS the
+        truth (the Funds tab has always rebuilt from it). The strategies
+        list reads the same derivation so the two places can never disagree.
+        Returns None when the strategy has no fills yet.
+        """
         import json
+        from app.storage.paper_store import PaperStore
+        from app.services.paper_broker_service import (MARGIN_PCT,
+                                                       contract_multiplier)
+        account = PaperStore(storage=self.store.storage,
+                             settings=self.settings).get(
+                                 doc.owner_id or "", doc.strategy_id)
+        prefix = f"{doc.strategy_id}-"
+        since = doc.allocation_changed_at
+        fills = [t for t in account.get("trades", [])
+                 if str(t.get("tag", "")).startswith(prefix)
+                 and (not since or str(t.get("ts", "")) >= since)]
+        if not fills:
+            return None
+        capital = float(doc.allocation or 0.0)
+        cash = capital
+        held: dict = {}       # symbol -> signed qty
+        last_price: dict = {}  # symbol -> latest fill price
+        margin_pct = MARGIN_PCT.get("MARGIN", 0.2)
+
+        def _reserved() -> float:
+            # The margin the open positions tie up — the SAME number the DFA
+            # books (notional × margin pct), so the chart's reserved line
+            # matches the Funds tab instead of a flat zero.
+            return round(sum(
+                abs(q) * last_price.get(sym, 0.0)
+                * contract_multiplier(sym) * margin_pct
+                for sym, q in held.items() if q), 2)
+
+        equity = [{"ts": fills[0].get("ts"), "balance": round(capital, 2),
+                   "reserved": 0.0, "available": round(capital, 2)}]
+        for t in fills:
+            qty = int(t.get("quantity") or 0)
+            price = float(t.get("price") or 0.0)
+            charges = float(t.get("charges") or 0.0)
+            symbol = str(t.get("symbol", ""))
+            multiplier = contract_multiplier(symbol)
+            # Cash moves by the CONTRACT value (MCX: one lot is 1,250 mmBtu,
+            # so a ₹1 move is ₹1,250 per lot), exactly as the paper broker
+            # books it.
+            if t.get("side") == "BUY":
+                cash -= price * qty * multiplier + charges
+                held[symbol] = held.get(symbol, 0) + qty
+            else:
+                cash += price * qty * multiplier - charges
+                held[symbol] = held.get(symbol, 0) - qty
+            last_price[symbol] = price
+            # MARK-TO-MARKET: equity = cash + the open positions' value at
+            # the latest price. A buy converts cash into a position (no
+            # sawtooth); only P&L and charges move the curve.
+            mtm = sum(q * last_price[sym] * contract_multiplier(sym)
+                      for sym, q in held.items() if q)
+            reserved = _reserved()
+            equity.append({"ts": t.get("ts"),
+                           "balance": round(cash + mtm, 2),
+                           "reserved": reserved,
+                           "available": round(cash + mtm - reserved, 2)})
+        return {
+            "balance": equity[-1]["balance"],
+            "reserved": equity[-1]["reserved"],
+            "available": equity[-1]["available"],
+            "positions": {},
+            "equity": equity,
+            "needs_reconcile": False,
+            "last_folded_date": None,
+            "source": "paper-tradebook",
+        }
+
+    def _dfa_available(self, doc: StrategyDocument) -> Optional[float]:
+        """The funds the list shows: for a PAPER strategy the tradebook-
+        derived available (the Funds tab's source); for a live broker the
+        passbook's remaining allocation (None when no passbook yet)."""
+        import json
+        if (doc.order_broker or "") == "paper":
+            state = self.paper_funds_state(doc)
+            if state is None:
+                return None
+            return round(float(state["available"]), 2)
+        strategy_id = doc.strategy_id
         path = self.settings.dfa_state_path(strategy_id)
         if not path.exists():
             return None

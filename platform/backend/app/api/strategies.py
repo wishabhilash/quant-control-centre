@@ -362,75 +362,10 @@ def strategy_funds(strategy_id: str,
         except (OSError, ValueError):
             state = None
 
-    # PAPER: the broker's tradebook is the truth — derive the equity series
-    # (and the balance) from it, so the chart survives venue switches and
-    # always matches the trades below it.
+    # PAPER: the broker's tradebook is the truth — the same derivation the
+    # strategies list uses (one source, so the two places can't disagree).
     if doc.order_broker == "paper":
-        from app.storage.paper_store import PaperStore
-        from app.services.paper_broker_service import (MARGIN_PCT,
-                                                       contract_multiplier)
-        account = PaperStore(storage=svc.store.storage,
-                             settings=svc.settings).get(
-                                 doc.owner_id or "", strategy_id)
-        prefix = f"{strategy_id}-"
-        since = doc.allocation_changed_at
-        fills = [t for t in account.get("trades", [])
-                 if str(t.get("tag", "")).startswith(prefix)
-                 and (not since or str(t.get("ts", "")) >= since)]
-        if fills:
-            capital = float(doc.allocation or 0.0)
-            cash = capital
-            held: dict = {}       # symbol -> signed qty
-            last_price: dict = {}  # symbol -> latest fill price
-            margin_pct = MARGIN_PCT.get("MARGIN", 0.2)
-
-            def _reserved() -> float:
-                # The margin the open positions tie up — the SAME number the
-                # DFA books (notional × margin pct), so the chart's reserved
-                # line matches the Funds tab instead of a flat zero.
-                return round(sum(
-                    abs(q) * last_price.get(sym, 0.0)
-                    * contract_multiplier(sym) * margin_pct
-                    for sym, q in held.items() if q), 2)
-
-            equity = [{"ts": fills[0].get("ts"), "balance": round(capital, 2),
-                       "reserved": 0.0, "available": round(capital, 2)}]
-            for t in fills:
-                qty = int(t.get("quantity") or 0)
-                price = float(t.get("price") or 0.0)
-                charges = float(t.get("charges") or 0.0)
-                symbol = str(t.get("symbol", ""))
-                multiplier = contract_multiplier(symbol)
-                # Cash moves by the CONTRACT value (MCX: one lot is 1,250
-                # mmBtu, so a ₹1 move is ₹1,250 per lot), exactly as the
-                # paper broker books it.
-                if t.get("side") == "BUY":
-                    cash -= price * qty * multiplier + charges
-                    held[symbol] = held.get(symbol, 0) + qty
-                else:
-                    cash += price * qty * multiplier - charges
-                    held[symbol] = held.get(symbol, 0) - qty
-                last_price[symbol] = price
-                # MARK-TO-MARKET: equity = cash + the open positions' value at
-                # the latest price. A buy converts cash into a position (no
-                # sawtooth); only P&L and charges move the curve.
-                mtm = sum(q * last_price[sym] * contract_multiplier(sym)
-                          for sym, q in held.items() if q)
-                reserved = _reserved()
-                equity.append({"ts": t.get("ts"),
-                               "balance": round(cash + mtm, 2),
-                               "reserved": reserved,
-                               "available": round(cash + mtm - reserved, 2)})
-            final = equity[-1]["balance"]
-            state = {
-                "balance": final, "reserved": equity[-1]["reserved"],
-                "available": equity[-1]["available"],
-                "positions": (state or {}).get("positions") or {},
-                "equity": equity,
-                "needs_reconcile": bool((state or {}).get("needs_reconcile")),
-                "last_folded_date": (state or {}).get("last_folded_date"),
-                "source": "paper-tradebook",
-            }
+        state = svc.paper_funds_state(doc)
 
     if state is None:
         return {"strategy_id": strategy_id, "allocation": doc.allocation,
