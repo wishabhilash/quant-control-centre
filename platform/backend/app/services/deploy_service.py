@@ -377,7 +377,11 @@ class DeployService:
         PREBUILT WHEEL (``client/dist/*.whl``, built in CI) is installed when
         present: installing a wheel only writes into the strategy venv, while
         building from the source tree would need to write egg-info into the
-        installed platform tree — read-only for the service account. Falls
+        installed platform tree — read-only for the service account. The
+        install is ``--force-reinstall``: plain pip SKIPS an
+        already-satisfied version, so a client change shipping without a
+        version bump would never reach the strategy venvs (the bump is still
+        the clean path — this is the safety net). Falls
         back to a source-tree install when no wheel exists (a writable dev
         tree). Fail-open on every failure: a transient pip hiccup must not
         block a strategy that never imports it (the smoke test already fails
@@ -410,8 +414,9 @@ class DeployService:
         env["PYTHONNOUSERSITE"] = "1"
         try:
             proc = subprocess.run(
-                [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
-                 "--no-cache-dir", "-q", str(client_ref)],
+                [str(venv_python), "-m", "pip", "install", "--force-reinstall",
+                 "--disable-pip-version-check", "--no-cache-dir", "-q",
+                 str(client_ref)],
                 check=True, capture_output=True, text=True, env=env,
                 timeout=self.settings.dependency_install_timeout_seconds,
             )

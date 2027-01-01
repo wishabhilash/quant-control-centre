@@ -171,6 +171,26 @@ def test_deploy_prefers_the_prebuilt_client_wheel(strategy_service, settings,
     assert result["status"] == "deployed"
 
 
+def test_client_wheel_install_force_reinstalls(strategy_service, settings,
+                                               monkeypatch):
+    """Plain `pip install <wheel>` SKIPS an already-satisfied version — a
+    client change shipping without a bump would never reach the strategy
+    venvs. The deploy reinstalls unconditionally: --force-reinstall makes
+    the wheel land even when the version string is unchanged (the version
+    bump remains the clean path; this is the safety net)."""
+    svc, doc, result, calls = _deploy(
+        strategy_service,
+        settings,
+        monkeypatch,
+        {"main.py": "from quant_client import TickFeed\n"},
+    )
+    client_pip = [c for c in calls
+                  if "install" in c and str(svc._client_package_dir()) in " ".join(c)]
+    assert client_pip, "expected a pip install of the bundled tick client"
+    assert "--force-reinstall" in client_pip[0], (
+        f"expected --force-reinstall in {client_pip[0]}")
+
+
 def test_deploy_skips_a_missing_client_package(strategy_service, settings, monkeypatch):
     """A missing client directory (an older deploy / a dev tree without it) is
     a logged skip, never a failed deploy — fail-open."""

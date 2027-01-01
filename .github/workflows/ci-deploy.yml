@@ -33,6 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the client-version guard diffs the push range
 
       - uses: actions/setup-python@v5
         with:
@@ -50,6 +52,29 @@ jobs:
         # fake Redis client — no live Redis or the redis package needed.
         working-directory: platform/client
         run: python -m pytest tests -q
+
+      - name: Guard — a quant-client change must bump the client version
+        run: |
+          # quant_client is installed into strategy venvs with plain pip
+          # (no --upgrade) — an unchanged version NEVER reaches them. A
+          # change to the client's source or pyproject without a version
+          # bump fails the gate. (The deploy also --force-reinstalls as a
+          # safety net; this is the clean-path guard.)
+          BEFORE="${{ github.event.before }}"
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            BEFORE="$(git rev-parse HEAD^ 2>/dev/null || echo HEAD)"
+          fi
+          if git diff --quiet "$BEFORE" HEAD -- platform/client/src platform/client/pyproject.toml; then
+            echo "quant-client source unchanged — nothing to check"
+            exit 0
+          fi
+          OLD="$(git show "$BEFORE:platform/client/pyproject.toml" 2>/dev/null | grep -m1 '^version' || echo 'unknown')"
+          NEW="$(grep -m1 '^version' platform/client/pyproject.toml)"
+          if [ "$OLD" = "$NEW" ]; then
+            echo "::error::platform/client changed without a version bump (still $NEW). quant_client is installed with plain pip install — an unchanged version never reaches strategy venvs. Bump version in platform/client/pyproject.toml."
+            exit 1
+          fi
+          echo "quant-client version bumped: $OLD -> $NEW"
 
       - uses: actions/setup-node@v4
         with:
